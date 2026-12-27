@@ -44,7 +44,9 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +62,10 @@ DEFAULT_SKILLS_INDEX = SCRIPT_DIR / "skills_index.md"
 
 ALL_TARGETS = ("opencode", "claude", "codex", "antigravity")
 TARGET_ALIASES = {"agy": "antigravity"}
+# Harnesses whose default main session always loads the primary `orchestrator` agent.
+# On other harnesses (claude, codex), rules scoped to include the primary agent remain
+# global so plain default sessions never lose core workflow or style rules.
+PRIMARY_AGENT_HARNESSES = frozenset({"antigravity", "opencode"})
 
 MANAGED_TAG = "Managed by ai-agents/setup-agents.py"
 SKILL_MARKER_FILE = ".managed-by-ai-agents"
@@ -70,6 +76,7 @@ AGY_RULE_BYTE_LIMIT = 24_000
 AGENT_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]*\Z")
 SAFE_SHELL_TOKEN_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+TOML_INVALID_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 VALID_AGENT_MODES = frozenset({"primary", "subagent"})
 VALID_PERM_ACTIONS = frozenset({"edit", "shell", "subagent", "webfetch", "websearch", "skill", "read"})
 VALID_PERM_EFFECTS = frozenset({"allow", "ask", "deny"})
@@ -106,8 +113,8 @@ SKILL_TARGET_MAP = {
     "agy": ("shared",),
 }
 
-# Rules ordering: agent-routing first, then alphabetical
-RULE_PRIORITY = ("agent-routing",)
+# Rules ordering: agent-routing and orchestrator-workflow first, then alphabetical
+RULE_PRIORITY = ("agent-routing", "orchestrator-workflow")
 
 AGY_FAMILY_MAP = {
     "gemini-4-neon": "Gemini Neon",
@@ -169,6 +176,7 @@ class RuleSource:
     name: str
     content: str
     source_path: Path
+    agents: Optional[Tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -359,16 +367,23 @@ def load_models_yaml(path: Path) -> Dict[str, Dict[str, str]]:
         raise FileNotFoundError(f"Models config file not found: {path}")
 
     root: Dict[str, Any] = {}
-    # Stack of (indent_level, dict_ref)
-    stack: List[Tuple[int, Dict[str, Any]]] = [(-1, root)]
+    # Stack of (indent_level, dict_ref, expected_child_indent)
+    stack: List[Tuple[int, Dict[str, Any], Optional[int]]] = [(-1, root, 0)]
+    prev_was_scalar = False
+    prev_indent = -1
 
     for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         cleaned = _strip_yaml_comment(raw_line)
         if not cleaned.strip():
             continue
-        indent = len(cleaned) - len(cleaned.lstrip(" "))
-        if "\t" in cleaned[:indent]:
+        leading_ws = len(cleaned) - len(cleaned.lstrip(" \t"))
+        if "\t" in cleaned[:leading_ws]:
             raise ValueError(f"{path}:{lineno}: tabs are not allowed for YAML indentation")
+        indent = leading_ws
+        if prev_was_scalar and indent > prev_indent:
+            raise ValueError(
+                f"{path}:{lineno}: unexpected indentation after scalar value: {raw_line!r}"
+            )
         stripped = cleaned.strip()
         if ":" not in stripped:
             raise ValueError(f"{path}:{lineno}: expected 'key: value', got {raw_line!r}")
@@ -379,26 +394,60 @@ def load_models_yaml(path: Path) -> Dict[str, Dict[str, str]]:
 
         while len(stack) > 1 and indent <= stack[-1][0]:
             stack.pop()
-        parent = stack[-1][1]
+        parent_indent, parent, expected_indent = stack[-1]
+        if expected_indent is None:
+            stack[-1] = (parent_indent, parent, indent)
+        elif indent != expected_indent:
+            raise ValueError(
+                f"{path}:{lineno}: inconsistent indentation (expected {expected_indent}, got {indent})"
+            )
+
+        if key in parent:
+            raise ValueError(f"{path}:{lineno}: duplicate key {key!r}")
 
         if not val:
             child: Dict[str, Any] = {}
             parent[key] = child
-            stack.append((indent, child))
+            stack.append((indent, child, None))
+            prev_was_scalar = False
         else:
             parent[key] = _unquote_yaml_scalar(val)
+            prev_was_scalar = True
+        prev_indent = indent
+
+    extra_top = sorted(k for k in root if k != "agents")
+    if extra_top:
+        raise ValueError(
+            f"{path}: unknown top-level key(s): {', '.join(extra_top)} (expected only 'agents')"
+        )
 
     agents_node = root.get("agents")
     if not isinstance(agents_node, dict):
         raise ValueError(f"{path}: top-level 'agents:' mapping is required")
 
     result: Dict[str, Dict[str, str]] = {}
+    seen_harness_keys: Dict[str, str] = {}
     for harness, mapping in agents_node.items():
         canonical_harness = TARGET_ALIASES.get(harness, harness)
+        if canonical_harness not in ALL_TARGETS:
+            raise ValueError(
+                f"{path}: unknown harness {harness!r} under 'agents' "
+                f"(valid: {', '.join(ALL_TARGETS)}, alias: {', '.join(sorted(TARGET_ALIASES))})"
+            )
+        if canonical_harness in result:
+            raise ValueError(
+                f"{path}: duplicate harness mapping for {canonical_harness!r} "
+                f"({seen_harness_keys[canonical_harness]!r} and {harness!r})"
+            )
         if not isinstance(mapping, dict):
             raise ValueError(f"{path}: 'agents.{harness}' must map agent names to model strings")
         out: Dict[str, str] = {}
         for agent_name, model_spec in mapping.items():
+            if not AGENT_NAME_RE.match(agent_name):
+                raise ValueError(
+                    f"{path}: invalid agent name {agent_name!r} under 'agents.{harness}' "
+                    f"(must match {AGENT_NAME_RE.pattern})"
+                )
             if not isinstance(model_spec, str) or not model_spec.strip():
                 raise ValueError(
                     f"{path}: 'agents.{harness}.{agent_name}' must be a non-empty string"
@@ -408,6 +457,7 @@ def load_models_yaml(path: Path) -> Dict[str, Dict[str, str]]:
                     f"{path}: 'agents.{harness}.{agent_name}' contains control characters: {model_spec!r}"
                 )
             out[agent_name] = model_spec.strip()
+        seen_harness_keys[canonical_harness] = harness
         result[canonical_harness] = out
     return result
 
@@ -505,6 +555,11 @@ def parse_agent_source(path: Path) -> AgentSource:
             f"(valid: {', '.join(sorted(VALID_AGENT_MODES))})"
         )
 
+    if CONTROL_CHAR_RE.search(scalars["description"]):
+        raise ValueError(
+            f"{path}: description contains control characters: {scalars['description']!r}"
+        )
+
     return AgentSource(
         name=name,
         description=scalars["description"],
@@ -532,6 +587,124 @@ def load_agents(agent_dir: Path) -> List[AgentSource]:
     return agents
 
 
+def parse_rule_source(path: Path) -> RuleSource:
+    raw = path.read_text(encoding="utf-8")
+    if raw.startswith("\ufeff"):
+        raise ValueError(f"{path}: UTF-8 BOM is not allowed in rule files")
+    lines = re.split(r"\r\n|\n|\r", raw)
+    agents: Optional[Tuple[str, ...]] = None
+    body_text = raw
+
+    if lines and re.match(r"\A---[ \t]*\Z", lines[0]):
+        close_idx: Optional[int] = None
+        for idx in range(1, len(lines)):
+            if re.match(r"\A---[ \t]*\Z", lines[idx]):
+                close_idx = idx
+                break
+        if close_idx is None:
+            raise ValueError(f"{path}: unterminated YAML frontmatter (missing closing '---')")
+        fm_lines = lines[1:close_idx]
+        body_text = "\n".join(lines[close_idx + 1 :])
+        if not body_text.strip():
+            raise ValueError(f"{path}: rule body after frontmatter must not be empty")
+
+        parsed_lines: List[Tuple[int, int, str]] = []
+        for offset, raw_line in enumerate(fm_lines, 2):
+            cleaned = _strip_yaml_comment(raw_line)
+            if not cleaned.strip():
+                continue
+            leading_ws = len(cleaned) - len(cleaned.lstrip(" \t"))
+            if "\t" in cleaned[:leading_ws]:
+                raise ValueError(f"{path}:{offset}: tabs are not allowed for YAML indentation")
+            indent = leading_ws
+            parsed_lines.append((offset, indent, cleaned.strip()))
+
+        if not parsed_lines:
+            raise ValueError(f"{path}: empty YAML frontmatter is not allowed")
+
+        seen_agents_key = False
+        idx = 0
+        while idx < len(parsed_lines):
+            lineno, indent, text = parsed_lines[idx]
+            if indent != 0:
+                raise ValueError(
+                    f"{path}:{lineno}: expected top-level frontmatter key at column 0, got {text!r}"
+                )
+            if ":" not in text or text.startswith("- "):
+                raise ValueError(f"{path}:{lineno}: expected 'key: value' in rule frontmatter")
+            k_raw, v_raw = text.split(":", 1)
+            key = k_raw.strip()
+            val = v_raw.strip()
+            if key != "agents":
+                raise ValueError(
+                    f"{path}:{lineno}: unknown rule frontmatter key {key!r} (only 'agents' is supported)"
+                )
+            if seen_agents_key:
+                raise ValueError(f"{path}:{lineno}: duplicate 'agents' key in rule frontmatter")
+            seen_agents_key = True
+            idx += 1
+
+            raw_items: List[Tuple[int, Any]] = []
+            if val:
+                if not val.startswith("["):
+                    raise ValueError(
+                        f"{path}:{lineno}: 'agents' must be a YAML list (e.g. [orchestrator]), got {val!r}"
+                    )
+                for item in _parse_inline_yaml_list(val, path, lineno):
+                    raw_items.append((lineno, item))
+            else:
+                list_indent: Optional[int] = None
+                while idx < len(parsed_lines):
+                    item_lineno, item_indent, item_text = parsed_lines[idx]
+                    if item_indent == 0:
+                        break
+                    if not (item_text.startswith("- ") or item_text == "-"):
+                        raise ValueError(
+                            f"{path}:{item_lineno}: expected '- <agent>' list item under 'agents'"
+                        )
+                    if list_indent is None:
+                        list_indent = item_indent
+                    elif item_indent != list_indent:
+                        raise ValueError(f"{path}:{item_lineno}: inconsistent list indentation")
+                    item_raw = item_text[1:].strip()
+                    if not item_raw:
+                        raise ValueError(f"{path}:{item_lineno}: empty list item under 'agents'")
+                    if item_raw.startswith("[") or item_raw.startswith("{"):
+                        raise ValueError(
+                            f"{path}:{item_lineno}: nested collections are not supported under 'agents'"
+                        )
+                    raw_items.append((item_lineno, _parse_yaml_scalar_typed(item_raw, path, item_lineno)))
+                    idx += 1
+
+            if not raw_items:
+                raise ValueError(
+                    f"{path}:{lineno}: 'agents' list must not be empty (omit frontmatter for global rules)"
+                )
+
+            validated_agents: List[str] = []
+            seen_agent_names: set[str] = set()
+            for item_lineno, item_val in raw_items:
+                if not isinstance(item_val, str) or not AGENT_NAME_RE.match(item_val):
+                    raise ValueError(
+                        f"{path}:{item_lineno}: invalid agent name {item_val!r} in rule 'agents' "
+                        f"(must be a string matching {AGENT_NAME_RE.pattern})"
+                    )
+                if item_val in seen_agent_names:
+                    raise ValueError(
+                        f"{path}:{item_lineno}: duplicate agent {item_val!r} in rule 'agents'"
+                    )
+                seen_agent_names.add(item_val)
+                validated_agents.append(item_val)
+            agents = tuple(validated_agents)
+
+    return RuleSource(
+        name=path.stem,
+        content=body_text.strip(),
+        source_path=path,
+        agents=agents,
+    )
+
+
 def load_rules(rule_dir: Path) -> List[RuleSource]:
     if not rule_dir.is_dir():
         return []
@@ -544,10 +717,7 @@ def load_rules(rule_dir: Path) -> List[RuleSource]:
             idx = len(RULE_PRIORITY)
         return (idx, p.stem)
 
-    return [
-        RuleSource(name=p.stem, content=p.read_text(encoding="utf-8").strip(), source_path=p)
-        for p in sorted(files, key=sort_key)
-    ]
+    return [parse_rule_source(p) for p in sorted(files, key=sort_key)]
 
 
 def _parse_yaml_scalar_typed(value: str, path: Path, lineno: int) -> Any:
@@ -678,9 +848,10 @@ def load_skills_config(path: Path) -> SkillsConfig:
         cleaned = _strip_yaml_comment(raw_line)
         if not cleaned.strip():
             continue
-        indent = len(cleaned) - len(cleaned.lstrip(" "))
-        if "\t" in cleaned[:indent]:
+        leading_ws = len(cleaned) - len(cleaned.lstrip(" \t"))
+        if "\t" in cleaned[:leading_ws]:
             raise ValueError(f"{path}:{lineno}: tabs are not allowed for YAML indentation")
+        indent = leading_ws
         lines.append((lineno, indent, cleaned.strip()))
 
     if not lines:
@@ -1617,6 +1788,84 @@ def audit_permissions(
 # Renderers per harness
 # ---------------------------------------------------------------------------
 
+def _partition_rules_for_harness(
+    harness: str,
+    agents: Sequence[AgentSource],
+    rules: Sequence[RuleSource],
+) -> Tuple[List[RuleSource], Dict[str, List[RuleSource]]]:
+    """Split rules into (global_rules, per_agent_rules) respecting harness primary-session behavior."""
+    global_rules: List[RuleSource] = []
+    per_agent_rules: Dict[str, List[RuleSource]] = {}
+    has_scoped = any(r.agents is not None for r in rules)
+    if has_scoped and harness not in PRIMARY_AGENT_HARNESSES and not agents:
+        raise ValueError(
+            f"Cannot resolve agent-scoped rules for {harness!r} when no agent sources are loaded"
+        )
+    primary_names = {a.name for a in agents if a.mode == "primary"}
+
+    for rule in rules:
+        if rule.agents is None:
+            global_rules.append(rule)
+        elif harness in PRIMARY_AGENT_HARNESSES:
+            for agent_name in rule.agents:
+                per_agent_rules.setdefault(agent_name, []).append(rule)
+        else:
+            if set(rule.agents) & primary_names:
+                global_rules.append(rule)
+            else:
+                for agent_name in rule.agents:
+                    per_agent_rules.setdefault(agent_name, []).append(rule)
+    return global_rules, per_agent_rules
+
+
+def _collect_local_subagents(
+    agents: Sequence[AgentSource],
+    models_cfg: Dict[str, Dict[str, str]],
+    harness: str,
+    models_path: Path,
+) -> List[str]:
+    names: List[str] = []
+    for sub in agents:
+        if sub.mode == "primary":
+            continue
+        spec = resolve_model_spec(models_cfg, harness, sub.name, models_path)
+        provider, _model_id, _effort = split_model_spec(spec)
+        if (provider or "").lower() == "local":
+            names.append(sub.name)
+    return sorted(set(names))
+
+
+def _format_local_concurrency_section(local_subagents: Sequence[str]) -> Optional[str]:
+    names = sorted({n.strip() for n in local_subagents if n and n.strip()})
+    if not names:
+        return None
+    name_list = ", ".join(f"`{name}`" for name in names)
+    return (
+        "## Local runtime concurrency\n"
+        f"On this harness, {name_list} are backed by a local (`local/*`) single-slot or "
+        "bounded-context runtime:\n"
+        "- Run these local-runtime subagents strictly sequentially — never in parallel with "
+        "themselves or with each other, even across independent repositories.\n"
+        "- Keep their prompts concise, file-scoped, and in plain grammatical English rather than "
+        "telegraphic phrasing."
+    )
+
+
+def _compose_agent_body(
+    base_body: str,
+    harness_sections: Sequence[str] = (),
+    scoped_rules: Optional[Sequence[RuleSource]] = None,
+) -> str:
+    sections: List[str] = [base_body] if base_body.strip() else []
+    for sec in harness_sections:
+        if sec and sec.strip():
+            sections.append(sec)
+    if scoped_rules:
+        for rule in scoped_rules:
+            sections.append(f"<!-- rule: {rule.name} -->\n{rule.content}")
+    return "\n\n".join(sections)
+
+
 def render_combined_rules(rules: Sequence[RuleSource]) -> str:
     sections = []
     for r in rules:
@@ -1625,6 +1874,30 @@ def render_combined_rules(rules: Sequence[RuleSource]) -> str:
 
 
 def update_managed_block(existing: Optional[str], payload: str) -> str:
+    if BLOCK_BEGIN in payload or BLOCK_END in payload:
+        raise ValueError("Managed block payload must not contain managed block markers")
+
+    if existing:
+        begin_count = existing.count(BLOCK_BEGIN)
+        end_count = existing.count(BLOCK_END)
+        if begin_count != end_count or begin_count > 1:
+            raise ValueError(
+                "Malformed managed block markers in target file "
+                f"(found {begin_count} begin marker(s) and {end_count} end marker(s))"
+            )
+        if begin_count == 1 and existing.index(BLOCK_BEGIN) > existing.index(BLOCK_END):
+            raise ValueError("Malformed managed block markers in target file (end precedes begin)")
+
+    if not payload:
+        if not existing or BLOCK_BEGIN not in existing:
+            return existing or ""
+        pattern = re.compile(
+            r"\n?" + re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END) + r"\r?\n?",
+            re.DOTALL,
+        )
+        cleaned = pattern.sub("\n", existing, count=1).strip()
+        return (cleaned + "\n") if cleaned else ""
+
     block = f"{BLOCK_BEGIN}\n{payload}\n{BLOCK_END}\n"
     if not existing or not existing.strip():
         return block
@@ -1650,11 +1923,16 @@ def _yaml_str(value: str) -> str:
 
 
 def _toml_str(value: str) -> str:
+    if TOML_INVALID_CTRL_RE.search(value):
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
     return json.dumps(value, ensure_ascii=False)
 
 
 def _toml_multiline(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    if TOML_INVALID_CTRL_RE.search(normalized):
+        raise ValueError("Codex TOML developer_instructions contains invalid control characters")
+    escaped = normalized.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
     if escaped.endswith('"'):
         escaped = escaped[:-1] + '\\"'
     return f'"""\n{escaped}\n"""'
@@ -1666,6 +1944,8 @@ def render_opencode_agent(
     agent: AgentSource,
     model_spec: str,
     agent_skills: Optional[Sequence[str]] = None,
+    scoped_rules: Optional[Sequence[RuleSource]] = None,
+    local_subagents: Optional[Sequence[str]] = None,
 ) -> str:
     lines = [
         "---",
@@ -1688,7 +1968,13 @@ def render_opencode_agent(
                     f"  - {{ action: skill, resource: {_yaml_str(s)}, effect: allow }}"
                 )
     lines.append("---")
-    return "\n".join(lines) + "\n" + agent.body + "\n"
+    harness_sections: List[str] = []
+    if agent.mode == "primary" and not _is_subagent_denied(agent) and local_subagents:
+        sec = _format_local_concurrency_section(local_subagents)
+        if sec:
+            harness_sections.append(sec)
+    body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
+    return "\n".join(lines) + "\n" + (body + "\n" if body else "")
 
 
 # ---- 2. Claude Code ----
@@ -1697,6 +1983,8 @@ def render_claude_agent(
     agent: AgentSource,
     model_spec: str,
     agent_skills: Optional[Sequence[str]] = None,
+    scoped_rules: Optional[Sequence[RuleSource]] = None,
+    local_subagents: Optional[Sequence[str]] = None,
 ) -> str:
     provider, model_id, effort = split_model_spec(model_spec)
     model = model_id if (not provider or provider == "anthropic") else f"{provider}/{model_id}"
@@ -1755,7 +2043,13 @@ def render_claude_agent(
         lines.append("skills:")
         lines.extend(f"  - {s}" for s in agent_skills)
     lines.append("---")
-    return "\n".join(lines) + "\n" + agent.body + "\n"
+    harness_sections: List[str] = []
+    if agent.mode == "primary" and not _is_subagent_denied(agent) and local_subagents:
+        sec = _format_local_concurrency_section(local_subagents)
+        if sec:
+            harness_sections.append(sec)
+    body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
+    return "\n".join(lines) + "\n" + (body + "\n" if body else "")
 
 
 def render_claude_rule(rule: RuleSource) -> str:
@@ -1768,24 +2062,31 @@ def render_codex_agent(
     agent: AgentSource,
     model_spec: str,
     agent_skills: Optional[Sequence[str]] = None,
+    scoped_rules: Optional[Sequence[RuleSource]] = None,
+    local_subagents: Optional[Sequence[str]] = None,
 ) -> str:
     provider, model_id, effort = split_model_spec(model_spec)
     model = model_id if (not provider or provider == "openai") else f"{provider}/{model_id}"
     sandbox_mode = "read-only" if _is_edit_denied(agent) else "workspace-write"
-    body = agent.body
+    harness_sections: List[str] = []
     if agent_skills is not None:
         if agent_skills:
             skill_list = ", ".join(f"`{s}`" for s in agent_skills)
-            body += (
-                "\n\n## Assigned skills\n"
+            harness_sections.append(
+                "## Assigned skills\n"
                 "Prefer only these skills for this role (under ~/.agents/skills/<name>/SKILL.md): "
                 f"{skill_list}."
             )
         else:
-            body += (
-                "\n\n## Assigned skills\n"
+            harness_sections.append(
+                "## Assigned skills\n"
                 "None. Do not load unrelated global skills for this role."
             )
+    if agent.mode == "primary" and not _is_subagent_denied(agent) and local_subagents:
+        sec = _format_local_concurrency_section(local_subagents)
+        if sec:
+            harness_sections.append(sec)
+    body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
     lines = [
         f"# {MANAGED_TAG} from {agent.source_path.name} + models.yaml",
         f"name = {_toml_str(agent.name)}",
@@ -1812,6 +2113,8 @@ def render_agy_agent(
     agent_skills: Optional[Sequence[str]] = None,
     subagent_models: Optional[Sequence[Tuple[str, str]]] = None,
     shell_denied_subagents: Optional[Sequence[str]] = None,
+    scoped_rules: Optional[Sequence[RuleSource]] = None,
+    local_subagents: Optional[Sequence[str]] = None,
 ) -> str:
     model = format_agy_model(model_spec, mode=agy_model_mode)
     is_primary = agent.mode == "primary"
@@ -1872,13 +2175,13 @@ def render_agy_agent(
         lines.append("skills:")
         lines.extend(f"  - {s}" for s in agent_skills)
     lines.append("---")
-    sections: List[str] = [agent.body] if agent.body.strip() else []
+    harness_sections: List[str] = []
     if is_primary and subagent_models:
         model_lines = "\n".join(
             f"- `{name}`: `Model: {_yaml_str(display_model)}`"
             for name, display_model in subagent_models
         )
-        sections.append(
+        harness_sections.append(
             "## Antigravity subagent models\n"
             "Antigravity agent frontmatter only accepts coarse tiers (`pro`/`flash`), so this table\n"
             "is the rendered `models.yaml` assignment for `invoke_subagent`. Still route by agent\n"
@@ -1892,10 +2195,10 @@ def render_agy_agent(
         and not _is_subagent_denied(agent)
         and shell_denied_subagents
     ):
-        denied_names = sorted({name for name in shell_denied_subagents if name})
+        denied_names = sorted({name.strip() for name in shell_denied_subagents if name and name.strip()})
         if denied_names:
             name_list = ", ".join(f"`{name}`" for name in denied_names)
-            sections.append(
+            harness_sections.append(
                 "## Antigravity local discovery\n"
                 "Antigravity CLI has no built-in `glob`, `grep`, or directory-listing tools, and\n"
                 f"shell-denied subagents ({name_list}) only have `read_file` for local files. On\n"
@@ -1917,7 +2220,7 @@ def render_agy_agent(
                 "  listings or matches."
             )
     elif not is_primary and _is_shell_denied(agent):
-        sections.append(
+        harness_sections.append(
             "## Antigravity local file access\n"
             "When Antigravity CLI only exposes `read_file` for local files (no shell and no\n"
             "built-in `glob`, `grep`, or directory-listing tool):\n"
@@ -1933,7 +2236,11 @@ def render_agy_agent(
             "  `*credentials*`, or `*secret*` even if supplied) and qualify negative findings\n"
             "  strictly to the paths read."
         )
-    body = "\n\n".join(sections)
+    if is_primary and not _is_subagent_denied(agent) and local_subagents:
+        sec = _format_local_concurrency_section(local_subagents)
+        if sec:
+            harness_sections.append(sec)
+    body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
     return "\n".join(lines) + "\n" + (body + "\n" if body else "")
 
 
@@ -1947,10 +2254,9 @@ def render_agy_rule(rule: RuleSource) -> str:
     )
     size = len(rendered.encode("utf-8"))
     if size > AGY_RULE_BYTE_LIMIT:
-        print(
-            f"  [warn] antigravity rule {rule.name}.md is {size} bytes "
-            f"(exceeds Antigravity's {AGY_RULE_BYTE_LIMIT}-byte per-file limit)",
-            file=sys.stderr,
+        raise ValueError(
+            f"Antigravity rule {rule.name}.md is {size} bytes "
+            f"(exceeds Antigravity's {AGY_RULE_BYTE_LIMIT}-byte per-file limit)"
         )
     return rendered
 
@@ -2057,21 +2363,90 @@ def _has_skill_marker(directory: Path) -> bool:
     return MANAGED_TAG in text
 
 
-def _apply_file_executable(path: Path, executable: bool) -> None:
-    mode = path.lstat().st_mode & 0o777
+def _current_umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def _default_file_mode(executable: bool) -> int:
+    mask = _current_umask()
     if executable:
-        new_mode = mode | ((mode & 0o444) >> 2) | 0o100
+        return ((0o777 & ~mask) | 0o100) & 0o777
+    return (0o666 & ~mask) & ~0o111
+
+
+def _default_dir_mode() -> int:
+    return (0o777 & ~_current_umask()) | 0o700
+
+
+def _atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    mode: Optional[int] = None,
+    executable: Optional[bool] = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if mode is not None:
+        final_mode = mode & 0o777
+    elif executable is not None:
+        final_mode = _default_file_mode(executable)
+    elif path.exists() and not path.is_symlink() and path.is_file():
+        final_mode = path.lstat().st_mode & 0o777
     else:
-        new_mode = mode & ~0o111
-    if new_mode != mode:
-        os.chmod(path, new_mode)
+        final_mode = _default_file_mode(False)
+
+    prefix = f".{path.name[:80]}.tmp."
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            f = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), final_mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_text(path: Path, content: str, mode: Optional[int] = None) -> None:
+    _atomic_write_bytes(path, content.encode("utf-8"), mode=mode)
+
+
+def _rmtree_writable(path: Path) -> None:
+    def _on_error(func: Any, p_str: str, _exc_info: Any) -> None:
+        p = Path(p_str)
+        try:
+            if not p.is_symlink():
+                if p.is_dir():
+                    os.chmod(p, (p.lstat().st_mode & 0o777) | 0o700)
+                else:
+                    os.chmod(p, (p.lstat().st_mode & 0o777) | 0o600)
+            if p != path:
+                parent = p.parent
+                if parent.is_dir() and not parent.is_symlink():
+                    os.chmod(parent, (parent.lstat().st_mode & 0o777) | 0o700)
+        except OSError:
+            pass
+        func(p_str)
+
+    shutil.rmtree(path, onerror=_on_error)
 
 
 def _remove_path(path: Path) -> None:
     if path.is_symlink() or not path.is_dir():
         path.unlink()
     else:
-        shutil.rmtree(path)
+        _rmtree_writable(path)
 
 
 def _write_skill_tree(dest_dir: Path, expected: Dict[str, Tuple[bytes, bool]]) -> None:
@@ -2079,9 +2454,64 @@ def _write_skill_tree(dest_dir: Path, expected: Dict[str, Tuple[bytes, bool]]) -
     for rel_path in sorted(expected):
         content, executable = expected[rel_path]
         target = dest_dir / rel_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-        _apply_file_executable(target, executable)
+        _atomic_write_bytes(target, content, executable=executable)
+
+
+def _swap_skill_dir(dest_dir: Path, expected: Dict[str, Tuple[bytes, bool]]) -> None:
+    """Stage full skill tree in a sibling temp dir and swap it into dest_dir safely."""
+    dest_dir.parent.mkdir(parents=True, exist_ok=True)
+    prefix = f".{dest_dir.name[:80]}.stage."
+    stage_dir = Path(tempfile.mkdtemp(prefix=prefix, dir=str(dest_dir.parent)))
+
+    backup_root: Optional[Path] = None
+    backup_target: Optional[Path] = None
+    moved_old = False
+    swapped = False
+    try:
+        os.chmod(stage_dir, _default_dir_mode())
+        _write_skill_tree(stage_dir, expected)
+        if not (dest_dir.exists() or dest_dir.is_symlink()):
+            os.replace(stage_dir, dest_dir)
+            swapped = True
+        else:
+            bak_prefix = f".{dest_dir.name[:80]}.bak."
+            backup_root = Path(tempfile.mkdtemp(prefix=bak_prefix, dir=str(dest_dir.parent)))
+            backup_target = backup_root / dest_dir.name
+            os.replace(dest_dir, backup_target)
+            moved_old = True
+            os.replace(stage_dir, dest_dir)
+            swapped = True
+    except BaseException:
+        rollback_ok = True
+        if moved_old and not swapped and backup_target is not None:
+            try:
+                os.replace(backup_target, dest_dir)
+            except OSError as rb_exc:
+                rollback_ok = False
+                print(
+                    f"  [warn] failed to restore backup {backup_target} -> {dest_dir}: {rb_exc}",
+                    file=sys.stderr,
+                )
+        if not swapped and stage_dir.exists():
+            try:
+                _rmtree_writable(stage_dir)
+            except OSError:
+                pass
+        if backup_root is not None and backup_root.exists() and (rollback_ok or not moved_old):
+            try:
+                _rmtree_writable(backup_root)
+            except OSError:
+                pass
+        raise
+
+    if backup_root is not None and backup_root.exists():
+        try:
+            _rmtree_writable(backup_root)
+        except OSError as cleanup_exc:
+            print(
+                f"  [warn] updated {dest_dir}, but could not remove backup {backup_root}: {cleanup_exc}",
+                file=sys.stderr,
+            )
 
 
 def _inspect_installed_skill_dir(
@@ -2157,11 +2587,16 @@ class Installer:
             if self.dry_run:
                 print(f"  [dry]      replace {path} (symlink{suffix})")
             else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.unlink()
-                path.write_text(content, encoding="utf-8")
+                _atomic_write_text(path, content)
                 print(f"  [write]    replace {path} (symlink{suffix})")
             self.written.append(path)
+            return
+
+        if path.is_dir():
+            self.conflicts.append(path)
+            print(
+                f"  [conflict] {path} (directory exists at file path; remove manually{suffix})"
+            )
             return
 
         exists = path.exists()
@@ -2210,15 +2645,14 @@ class Installer:
         if self.dry_run:
             print(f"  [dry]      {action} {path} ({size} bytes{suffix}{force_note})")
         else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            _atomic_write_text(path, content)
             print(f"  [write]    {action} {path} ({size} bytes{suffix}{force_note})")
         self.written.append(path)
 
     def write_managed_block(self, path: Path, payload: str, note: str = "") -> None:
         existing = (
             None
-            if path.is_symlink()
+            if (path.is_symlink() or path.is_dir())
             else (path.read_text(encoding="utf-8") if path.exists() else None)
         )
         updated = update_managed_block(existing, payload)
@@ -2293,7 +2727,7 @@ class Installer:
             if self.dry_run:
                 print(f"  [dry]      create {dest_dir}/ ({note})")
             else:
-                _write_skill_tree(dest_dir, expected)
+                _swap_skill_dir(dest_dir, expected)
                 print(f"  [write]    create {dest_dir}/ ({note})")
             self.written.append(dest_dir)
             return
@@ -2316,8 +2750,7 @@ class Installer:
                     f"  [dry]      replace {dest_dir}/ ({note}; forced overwrite of unmanaged entry)"
                 )
             else:
-                _remove_path(dest_dir)
-                _write_skill_tree(dest_dir, expected)
+                _swap_skill_dir(dest_dir, expected)
                 print(
                     f"  [write]    replace {dest_dir}/ ({note}; forced overwrite of unmanaged entry)"
                 )
@@ -2379,31 +2812,7 @@ class Installer:
         if self.dry_run:
             print(f"  [dry]      update {dest_dir}/ ({note})")
         else:
-            for rel in extra_files:
-                _remove_path(dest_dir / rel)
-            for rel in actual_symlinks:
-                _remove_path(dest_dir / rel)
-            for rel in sorted(set(missing_files) | set(changed_files)):
-                target = dest_dir / rel
-                for parent in target.relative_to(dest_dir).parents:
-                    if parent == Path("."):
-                        continue
-                    ancestor = dest_dir / parent
-                    if ancestor.is_symlink() or (ancestor.exists() and not ancestor.is_dir()):
-                        ancestor.unlink()
-                if target.is_symlink() or target.is_dir():
-                    _remove_path(target)
-                content, executable = expected[rel]
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(content)
-                _apply_file_executable(target, executable)
-            for rel in sorted(unexpected_dirs, key=lambda p: p.count("/"), reverse=True):
-                d = dest_dir / rel
-                if d.is_dir() and not d.is_symlink():
-                    try:
-                        d.rmdir()
-                    except OSError:
-                        shutil.rmtree(d)
+            _swap_skill_dir(dest_dir, expected)
             print(f"  [write]    update {dest_dir}/ ({note})")
         self.written.append(dest_dir)
 
@@ -2418,7 +2827,7 @@ class Installer:
                     if self.dry_run:
                         print(f"  [dry]      prune {candidate}/")
                     else:
-                        shutil.rmtree(candidate)
+                        _rmtree_writable(candidate)
                         print(f"  [prune]    {candidate}/")
                     self.pruned.append(candidate)
                 else:
@@ -2461,7 +2870,9 @@ def install_opencode(
     print("\n[opencode]")
     root = home / ".config" / "opencode"
     agents_dir = root / "agents"
+    global_rules, per_agent_rules = _partition_rules_for_harness("opencode", agents, rules)
     if do_agents:
+        local_subagents = _collect_local_subagents(agents, models_cfg, "opencode", models_path)
         keep = set()
         for a in agents:
             spec = resolve_model_spec(models_cfg, "opencode", a.name, models_path)
@@ -2479,11 +2890,26 @@ def install_opencode(
                 agent_skills = tuple(dict.fromkeys([*agent_skills, *extra_skills]))
             fname = f"{a.name}.md"
             keep.add(fname)
-            installer.write(agents_dir / fname, render_opencode_agent(a, spec, agent_skills=agent_skills))
+            installer.write(
+                agents_dir / fname,
+                render_opencode_agent(
+                    a,
+                    spec,
+                    agent_skills=agent_skills,
+                    scoped_rules=per_agent_rules.get(a.name),
+                    local_subagents=local_subagents if a.mode == "primary" else None,
+                ),
+            )
         installer.reconcile_dir(agents_dir, keep, ".md", prune=prune)
-    if do_rules and rules:
-        note = f"{len(rules)} rules: {', '.join(r.name for r in rules)}"
-        installer.write_managed_block(root / "AGENTS.md", render_combined_rules(rules), note=note)
+    if do_rules:
+        agents_md = root / "AGENTS.md"
+        if global_rules:
+            note = f"{len(global_rules)} rules: {', '.join(r.name for r in global_rules)}"
+            installer.write_managed_block(agents_md, render_combined_rules(global_rules), note=note)
+        elif agents_md.is_file() and not agents_md.is_symlink():
+            agents_md_text = agents_md.read_text(encoding="utf-8")
+            if BLOCK_BEGIN in agents_md_text or BLOCK_END in agents_md_text:
+                installer.write_managed_block(agents_md, "", note="0 global rules (cleared)")
 
 
 def install_claude(
@@ -2504,7 +2930,9 @@ def install_claude(
     root = home / ".claude"
     agents_dir = root / "agents"
     rules_dir = root / "rules"
+    global_rules, per_agent_rules = _partition_rules_for_harness("claude", agents, rules)
     if do_agents:
+        local_subagents = _collect_local_subagents(agents, models_cfg, "claude", models_path)
         keep = set()
         for a in agents:
             spec = resolve_model_spec(models_cfg, "claude", a.name, models_path)
@@ -2515,11 +2943,20 @@ def install_claude(
             )
             fname = f"{a.name}.md"
             keep.add(fname)
-            installer.write(agents_dir / fname, render_claude_agent(a, spec, agent_skills=agent_skills))
+            installer.write(
+                agents_dir / fname,
+                render_claude_agent(
+                    a,
+                    spec,
+                    agent_skills=agent_skills,
+                    scoped_rules=per_agent_rules.get(a.name),
+                    local_subagents=local_subagents if a.mode == "primary" else None,
+                ),
+            )
         installer.reconcile_dir(agents_dir, keep, ".md", prune=prune)
-    if do_rules and rules:
+    if do_rules:
         keep = set()
-        for r in rules:
+        for r in global_rules:
             fname = f"{r.name}.md"
             keep.add(fname)
             installer.write(rules_dir / fname, render_claude_rule(r))
@@ -2543,7 +2980,9 @@ def install_codex(
     print("\n[codex]")
     root = home / ".codex"
     agents_dir = root / "agents"
+    global_rules, per_agent_rules = _partition_rules_for_harness("codex", agents, rules)
     if do_agents:
+        local_subagents = _collect_local_subagents(agents, models_cfg, "codex", models_path)
         keep = set()
         for a in agents:
             spec = resolve_model_spec(models_cfg, "codex", a.name, models_path)
@@ -2554,11 +2993,26 @@ def install_codex(
             )
             fname = f"{a.name}.toml"
             keep.add(fname)
-            installer.write(agents_dir / fname, render_codex_agent(a, spec, agent_skills=agent_skills))
+            installer.write(
+                agents_dir / fname,
+                render_codex_agent(
+                    a,
+                    spec,
+                    agent_skills=agent_skills,
+                    scoped_rules=per_agent_rules.get(a.name),
+                    local_subagents=local_subagents if a.mode == "primary" else None,
+                ),
+            )
         installer.reconcile_dir(agents_dir, keep, ".toml", prune=prune)
-    if do_rules and rules:
-        note = f"{len(rules)} rules: {', '.join(r.name for r in rules)}"
-        installer.write_managed_block(root / "AGENTS.md", render_combined_rules(rules), note=note)
+    if do_rules:
+        agents_md = root / "AGENTS.md"
+        if global_rules:
+            note = f"{len(global_rules)} rules: {', '.join(r.name for r in global_rules)}"
+            installer.write_managed_block(agents_md, render_combined_rules(global_rules), note=note)
+        elif agents_md.is_file() and not agents_md.is_symlink():
+            agents_md_text = agents_md.read_text(encoding="utf-8")
+            if BLOCK_BEGIN in agents_md_text or BLOCK_END in agents_md_text:
+                installer.write_managed_block(agents_md, "", note="0 global rules (cleared)")
 
 
 def install_antigravity(
@@ -2579,23 +3033,29 @@ def install_antigravity(
     root = home / ".gemini" / "config"
     agents_dir = root / "agents"
     rules_dir = root / "rules"
+    global_rules, per_agent_rules = _partition_rules_for_harness("antigravity", agents, rules)
     if do_agents:
-        subagent_models: List[Tuple[str, str]] = [
-            (
-                sub.name,
-                format_agy_model(
-                    resolve_model_spec(models_cfg, "antigravity", sub.name, models_path),
-                    mode="display",
-                ),
-            )
-            for sub in agents
-            if sub.mode != "primary"
-        ]
+        subagent_models: Optional[List[Tuple[str, str]]] = (
+            [
+                (
+                    sub.name,
+                    format_agy_model(
+                        resolve_model_spec(models_cfg, "antigravity", sub.name, models_path),
+                        mode="display",
+                    ),
+                )
+                for sub in agents
+                if sub.mode != "primary"
+            ]
+            if agy_model_mode == "tier"
+            else None
+        )
         shell_denied_subagents = sorted(
             sub.name
             for sub in agents
             if sub.mode != "primary" and _is_shell_denied(sub)
         )
+        local_subagents = _collect_local_subagents(agents, models_cfg, "antigravity", models_path)
         keep = set()
         for a in agents:
             spec = resolve_model_spec(models_cfg, "antigravity", a.name, models_path)
@@ -2615,6 +3075,8 @@ def install_antigravity(
                     agent_skills=agent_skills,
                     subagent_models=subagent_models if a.mode == "primary" else None,
                     shell_denied_subagents=shell_denied_subagents if a.mode == "primary" else None,
+                    scoped_rules=per_agent_rules.get(a.name),
+                    local_subagents=local_subagents if a.mode == "primary" else None,
                 ),
             )
         installer.reconcile_dir(agents_dir, keep, ".md", prune=prune)
@@ -2632,9 +3094,9 @@ def install_antigravity(
                 wrapper_path,
                 render_agy_wrapper(primary_agent.name, primary_spec),
             )
-    if do_rules and rules:
+    if do_rules:
         keep = set()
-        for r in rules:
+        for r in global_rules:
             fname = f"{r.name}.md"
             keep.add(fname)
             installer.write(rules_dir / fname, render_agy_rule(r))
@@ -2710,15 +3172,27 @@ def snapshot_mtimes(
     skills_config_path: Optional[Path] = None,
 ) -> Dict[Path, float]:
     state: Dict[Path, float] = {}
+
+    def _record_mtime(p: Path, follow: bool = True) -> None:
+        try:
+            st = p.stat() if follow else p.lstat()
+        except OSError:
+            return
+        state[p] = st.st_mtime
+
     if models_path.is_file():
-        state[models_path] = models_path.stat().st_mtime
+        _record_mtime(models_path)
     if skills_config_path is not None and skills_config_path.is_file():
-        state[skills_config_path] = skills_config_path.stat().st_mtime
+        _record_mtime(skills_config_path)
     for directory in (AGENT_SOURCES_DIR, RULE_SOURCES_DIR):
         if directory.is_dir():
-            for p in directory.glob("*.md"):
+            try:
+                candidates = list(directory.glob("*.md"))
+            except OSError:
+                candidates = []
+            for p in candidates:
                 if not p.name.startswith("."):
-                    state[p] = p.stat().st_mtime
+                    _record_mtime(p)
     if SKILL_SOURCES_DIR.is_dir():
         try:
             skills_cfg = (
@@ -2726,17 +3200,25 @@ def snapshot_mtimes(
                 if skills_config_path is not None
                 else SkillsConfig()
             )
-        except ValueError:
+        except (ValueError, OSError):
             skills_cfg = SkillsConfig()
-        for root in _walk_skill_roots(SKILL_SOURCES_DIR, skills_cfg):
+        try:
+            roots = _walk_skill_roots(SKILL_SOURCES_DIR, skills_cfg)
+        except OSError:
+            roots = []
+        for root in roots:
             def walk_mtimes(current: Path) -> None:
-                for entry in sorted(current.iterdir(), key=lambda p: p.name):
+                try:
+                    entries = sorted(current.iterdir(), key=lambda p: p.name)
+                except OSError:
+                    return
+                for entry in entries:
                     if entry.name in SKILL_SKIP_FILES or entry.is_symlink():
                         continue
                     if entry.is_dir():
                         walk_mtimes(entry)
                     elif entry.is_file():
-                        state[entry] = entry.lstat().st_mtime
+                        _record_mtime(entry, follow=False)
 
             walk_mtimes(root)
     return state
@@ -2818,20 +3300,35 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
         skills_cfg = SkillsConfig()
         skills = []
 
+    known_agent_names = {a.name for a in agents}
     if agents and skills_cfg.agents:
-        known_agent_names = {a.name for a in agents}
         unknown_agents = [name for name in skills_cfg.agents if name not in known_agent_names]
         if unknown_agents:
             raise ValueError(
                 f"Unknown agent(s) in {args.skills_config}: {', '.join(unknown_agents)}"
             )
 
+    for rule in rules:
+        if rule.agents is not None:
+            unknown_rule_agents = [name for name in rule.agents if name not in known_agent_names]
+            if unknown_rule_agents:
+                raise ValueError(
+                    f"Unknown agent(s) in {rule.source_path}: {', '.join(unknown_rule_agents)}"
+                )
+
     if not agents and not args.no_agents:
         print(f"No agent sources found in {AGENT_SOURCES_DIR}", file=sys.stderr)
         return 1
 
-    # Validate all requested target/agent model mappings upfront before writing any file.
+    # Validate all requested target/agent model mappings and renders upfront before writing any file.
     if not args.no_agents:
+        for harness_name, mapping in models_cfg.items():
+            unknown_model_agents = [name for name in mapping if name not in known_agent_names]
+            if unknown_model_agents:
+                raise ValueError(
+                    f"Unknown agent(s) in {args.models} under 'agents.{harness_name}': "
+                    f"{', '.join(unknown_model_agents)}"
+                )
         for target in targets:
             for a in agents:
                 resolve_model_spec(models_cfg, target, a.name, args.models)
@@ -2842,6 +3339,23 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
                     models_cfg, "antigravity", primary_agent.name, args.models
                 )
                 render_agy_wrapper(primary_agent.name, primary_spec)
+        if "codex" in targets:
+            _cx_global, cx_per_agent = _partition_rules_for_harness("codex", agents, rules)
+            cx_local = _collect_local_subagents(agents, models_cfg, "codex", args.models)
+            for a in agents:
+                cx_spec = resolve_model_spec(models_cfg, "codex", a.name, args.models)
+                cx_skills = (
+                    resolve_agent_skills_for_harness(a.name, "codex", skills_cfg, skills)
+                    if skills_cfg is not None
+                    else None
+                )
+                render_codex_agent(
+                    a,
+                    cx_spec,
+                    agent_skills=cx_skills,
+                    scoped_rules=cx_per_agent.get(a.name),
+                    local_subagents=cx_local if a.mode == "primary" else None,
+                )
 
         perm_gaps = audit_permissions(agents, targets, skills_cfg=skills_cfg)
         if args.strict_permissions and perm_gaps:
@@ -2874,6 +3388,11 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
                         f"  [warn] claude/{a.name} has {len(claude_skills)} preloaded skills (>5 recommended)",
                         file=sys.stderr,
                     )
+
+    if not args.no_rules and "antigravity" in targets:
+        agy_global_rules, _agy_per_agent = _partition_rules_for_harness("antigravity", agents, rules)
+        for r in agy_global_rules:
+            render_agy_rule(r)
 
     displayed_skill_count = 0 if args.no_skills else len(skills)
     print(
@@ -3079,18 +3598,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return rc
 
     print("\nWatching agent-sources/, rule-sources/, skills/, skills.yaml, and models.yaml (Ctrl+C to stop)...")
-    prev = snapshot_mtimes(args.models, args.skills_config)
+    try:
+        prev = snapshot_mtimes(args.models, args.skills_config)
+    except OSError as exc:
+        print(f"  [warn] initial watch snapshot failed: {exc}", file=sys.stderr)
+        prev = {}
     try:
         while True:
             time.sleep(1.0)
-            curr = snapshot_mtimes(args.models, args.skills_config)
+            try:
+                curr = snapshot_mtimes(args.models, args.skills_config)
+            except OSError as exc:
+                print(f"  [warn] transient watch snapshot error: {exc}", file=sys.stderr)
+                continue
             if curr != prev:
                 prev = curr
                 print("\nChange detected — re-syncing...")
                 try:
-                    run_sync(args, targets)
-                except (FileNotFoundError, ValueError) as exc:
+                    watch_rc = run_sync(args, targets)
+                except (FileNotFoundError, ValueError, OSError) as exc:
                     print(f"Error: {exc}", file=sys.stderr)
+                else:
+                    if watch_rc != 0:
+                        print(f"  [warn] re-sync exited with code {watch_rc}", file=sys.stderr)
     except KeyboardInterrupt:
         print("\nStopped watching.")
     return 0

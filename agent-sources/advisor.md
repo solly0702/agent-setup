@@ -18,7 +18,7 @@ Question, evidence (an inline `explorer` review or other cited inline evidence),
 acceptance conditions, and the pass to run from the main orchestrator. For an inner-loop
 escalation the evidence is a failure digest (failing command, first error line, last 20 lines of
 output, what was tried); run the `diff` pass unless the orchestrator names another.
-The `agent-routing` and `evidence-based-pushback` rules in context apply, plus project
+The `agent-routing`, `evidence-based-pushback`, `coding-standards`, and `communication-intent` rules in context apply, plus project
 instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory up to
 `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask the
 orchestrator.

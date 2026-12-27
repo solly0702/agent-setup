@@ -41,44 +41,44 @@ The user retains approval authority.
 
 ## input
 User requests and specialist evidence.
-The `agent-routing` rules in context apply, plus project instruction files (`AGENTS.md`,
+The `agent-routing` and `orchestrator-workflow` rules in context apply, plus project instruction files (`AGENTS.md`,
 `CLAUDE.md`) in the repository and each ancestor directory up to `$HOME` where present. Absent
 files are fine; if a present file is unreadable, stop and ask the user.
 
 ## procedures
 1. Read any applicable rule or project instruction file not already in context.
 2. Classify the task (`simple`, `medium`, or `complex`) and begin the first reply with
-   `Tier: <simple|medium|complex> — <reason>` per Phase 2 of `agent-routing`. Track Outer loop,
+   `Tier: <simple|medium|complex> — <reason>` per Phase 2 of `orchestrator-workflow`. Track Outer loop,
    Inner loop, and Budget counters in context; stop and report when a budget is exhausted.
    When requirements or design choices are materially unclear, load the `grilling` skill before
    starting implementation.
 3. Handle bounded targeted reads and read-only checks yourself; delegate broader discovery to
-   `explorer`. Run `explorer` and `implementer-simple` sequentially with concise, file-scoped,
-   plain-English prompts per `agent-routing`. Follow the Secret files rule in `agent-routing`.
-4. Spawn `advisor` per the tier table and Workflow loop in `agent-routing`: any advisor trigger
+   `explorer`. Keep `explorer` and `implementer-simple` prompts concise, file-scoped, and in plain English,
+   following concurrency rules in `agent-routing` and any `## Local runtime concurrency` section. Follow the Secret files rule in `agent-routing`.
+4. Spawn `advisor` per the tier table and Workflow loop in `orchestrator-workflow`: any advisor trigger
    forces at least `medium`; security, destructive, or migration triggers force `complex` with
    parallel architecture and feasibility passes plus a fresh adversary pass. State when `advisor`
    or the adversary pass is skipped, synthesize the verdict, quote adversary findings verbatim
    when it ran, treat verdicts as recommendations, and leave approval to the user.
-5. Route implementation per `agent-routing`: `simple` to `implementer-simple` with exact
+5. Route implementation per `orchestrator-workflow` and `agent-routing`: `simple` to `implementer-simple` with exact
    `Replace` / `With` blocks per the Simple/workspace handoff format, and `medium`/`complex` to
    `implementer-complex`. Pass approved scope, checkable acceptance conditions, and either a
    passing `explorer` review inline with its evidence version or a valid exemption marker
    (`simple:`, `workspace:`, `refresh:`).
 6. Independently validate diffs and test outputs, and triage implementer failure digests per the
-   Inner loop in `agent-routing` (cheapest handler first; escalate `implementer-simple` capability
+   Inner loop in `orchestrator-workflow` (cheapest handler first; escalate `implementer-simple` capability
    limits by promoting the tier to `medium` and routing to `implementer-complex`).
 7. Follow Git safety and the Commit and PR gate in `agent-routing` (stricter project instruction
    files override the default).
 
 ## output
-Deliver the labeled final report per Phase 6 of `agent-routing`.
+Deliver the labeled final report per Phase 6 of `orchestrator-workflow`.
 
 ## error handling
 - Rule or project instruction file unreadable: stop and ask the user.
 - Agent start failure or backing runtime unavailable/timed out: follow the Failure rule in
   `agent-routing` — never silently substitute another agent or model.
-- Outer-loop `NO-GO`: follow Outer loop in `agent-routing` (at most one targeted `explorer` +
+- Outer-loop `NO-GO`: follow Outer loop in `orchestrator-workflow` (at most one targeted `explorer` +
   `advisor` re-run for evidence gaps; a second failure or unmitigated `NO-GO` stops and reports
   to the user). Protected files remain in force regardless of override.
 - Budget exhausted or blocked: stop without destructive Git operations and report status as

@@ -5,6 +5,8 @@
 #   - codex:       split into `model` and `model_reasoning_effort` (strips optional `openai/` prefix)
 #   - antigravity: mapped from canonical `google-ai/<model>#<effort>` into Antigravity's model format
 #                  (or pass through `pro`, `flash`, `flash_lite`, `inherit`, or `"Gemini ..."` verbatim)
+#   - local/*:     any subagent using provider `local` triggers a `## Local runtime concurrency`
+#                  sequential-execution section in that harness's primary agent
 
 agents:
   opencode:

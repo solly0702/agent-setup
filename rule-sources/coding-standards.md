@@ -1,3 +1,6 @@
+---
+agents: [orchestrator, implementer-complex, advisor]
+---
 # Coding Standards
 
 Apply to every coding task, using judgment for trivial work. Choose the smallest complete change that meets the request, and report anything skipped or unchecked along with its risk.

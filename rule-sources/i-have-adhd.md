@@ -1,3 +1,6 @@
+---
+agents: [orchestrator]
+---
 # i-have-adhd — reply style for the user
 
 - Scope: every reply addressed to the user, except one-line answers, which stay as they are. Agent-facing context uses the caveman rule instead.

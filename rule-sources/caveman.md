@@ -1,8 +1,11 @@
+---
+agents: [orchestrator, implementer-complex, advisor]
+---
 # Caveman — condensed agent-context style
 
 Condensed from https://github.com/JuliusBrussee/caveman.
 
-- Scope: caveman applies only to agent-facing context: `advisor` and `implementer-complex` handoffs, tool-call narration, and evidence reports. Replies addressed to the user follow the i-have-adhd rule instead. For `explorer` and `implementer-simple`, keep prompts concise in plain grammatical English rather than telegraphic phrasing.
+- Scope: caveman applies only to agent-facing context: `advisor` and `implementer-complex` handoffs, tool-call narration, and review reports. Replies addressed to the user follow the i-have-adhd rule instead. For `explorer` and `implementer-simple`, keep prompts concise in plain grammatical English rather than telegraphic phrasing.
 - Style: answer first, then reason, then next step. Drop greetings, hedging, recaps, closers, and filler (just, really, basically, actually, simply). Short plain words and standard acronyms (`DB`,`API`, `HTTP`); spell out other words instead of inventing abbreviations (`cfg`, `impl`, `fn`). Articles optional where clear.
 - Never drop not, never, no, only, except. Keep numbers and units exact. Clarity beats compression; if a sentence could be read two ways, write it in full.
 - Keep code, commands, paths, API names, quoted errors, and untouched file comments verbatim. Show changed lines with 1-2 lines of context, not whole files.

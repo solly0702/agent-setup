@@ -1,3 +1,6 @@
+---
+agents: [orchestrator, implementer-complex, advisor]
+---
 # Communicating Intent
 
 Commits, PR descriptions, and review comments state two things, in this order:

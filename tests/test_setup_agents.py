@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1104,10 +1105,39 @@ class CliSmokeTests(unittest.TestCase):
             orch_text = (agy_agents_dir / "orchestrator.md").read_text(encoding="utf-8")
             self.assertIn("## Antigravity local discovery", orch_text)
             self.assertIn("`advisor`, `explorer`", orch_text)
+            self.assertIn("<!-- rule: orchestrator-workflow -->", orch_text)
+            self.assertIn("<!-- rule: i-have-adhd -->", orch_text)
+            self.assertNotIn("\n## Local runtime concurrency\n", orch_text)
             for reader_name in ("explorer", "advisor"):
                 reader_text = (agy_agents_dir / f"{reader_name}.md").read_text(encoding="utf-8")
                 self.assertIn("## Antigravity local file access", reader_text)
                 self.assertNotIn("  - run_command", reader_text)
+            self.assertNotIn("<!-- rule:", (agy_agents_dir / "explorer.md").read_text(encoding="utf-8"))
+            self.assertNotIn(
+                "<!-- rule:",
+                (agy_agents_dir / "implementer-simple.md").read_text(encoding="utf-8"),
+            )
+
+            opencode_orch = (home / ".config" / "opencode" / "agents" / "orchestrator.md").read_text(
+                encoding="utf-8"
+            )
+            claude_orch = (home / ".claude" / "agents" / "orchestrator.md").read_text(
+                encoding="utf-8"
+            )
+            codex_orch = (home / ".codex" / "agents" / "orchestrator.toml").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("\n## Local runtime concurrency\n", opencode_orch)
+            self.assertNotIn("\n## Local runtime concurrency\n", claude_orch)
+            self.assertNotIn("\n## Local runtime concurrency\n", codex_orch)
+            self.assertNotIn("<!-- rule:", claude_orch)
+
+            agy_rules = sorted(p.name for p in (home / ".gemini" / "config" / "rules").glob("*.md"))
+            self.assertEqual(agy_rules, ["agent-routing.md", "evidence-based-pushback.md"])
+            claude_rules = sorted(p.name for p in (home / ".claude" / "rules").glob("*.md"))
+            self.assertEqual(len(claude_rules), 7)
+            self.assertIn("orchestrator-workflow.md", claude_rules)
+
             self.assertTrue((home / "agy-default.zsh").is_file())
             self.assertTrue((home / "skills_index.md").is_file())
 
@@ -1117,6 +1147,857 @@ class CliSmokeTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(check.returncode, 0, check.stderr + check.stdout)
+
+
+class RuleScopingAndLimitTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _agent(self, name: str, mode: str) -> setup_agents.AgentSource:
+        return setup_agents.AgentSource(
+            name=name,
+            description=f"{name} description",
+            mode=mode,
+            permissions=(),
+            body="Base body.",
+            source_path=self.root / f"{name}.md",
+        )
+
+    def test_parse_rule_source_valid_cases(self) -> None:
+        global_rule = setup_agents.parse_rule_source(
+            _write_text(self.root / "global.md", "# Global\nBody text.\n")
+        )
+        self.assertEqual(global_rule.name, "global")
+        self.assertIsNone(global_rule.agents)
+        self.assertEqual(global_rule.content, "# Global\nBody text.")
+
+        thematic_rule = setup_agents.parse_rule_source(
+            _write_text(self.root / "break.md", "----\nBody\n")
+        )
+        self.assertIsNone(thematic_rule.agents)
+        self.assertEqual(thematic_rule.content, "----\nBody")
+
+        inline_rule = setup_agents.parse_rule_source(
+            _write_text(
+                self.root / "inline.md",
+                "---\nagents: [orchestrator, advisor]\n---\nScoped body.\n",
+            )
+        )
+        self.assertEqual(inline_rule.agents, ("orchestrator", "advisor"))
+        self.assertEqual(inline_rule.content, "Scoped body.")
+
+        block_rule = setup_agents.parse_rule_source(
+            _write_text(
+                self.root / "block.md",
+                "---\nagents:\n  - orchestrator\n  - advisor\n---\nBlock body.\n",
+            )
+        )
+        self.assertEqual(block_rule.agents, ("orchestrator", "advisor"))
+        self.assertEqual(block_rule.content, "Block body.")
+
+    def test_parse_rule_source_adversarial_cases(self) -> None:
+        cases = {
+            "bom": "\ufeff---\nagents: [orchestrator]\n---\nBody\n",
+            "unterminated": "---\nagents: [orchestrator]\nBody\n",
+            "empty_frontmatter": "---\n---\nBody\n---\nMore\n",
+            "empty_inline_list": "---\nagents: []\n---\nBody\n",
+            "empty_agents_key": "---\nagents:\n---\nBody\n",
+            "scalar_agents": "---\nagents: orchestrator\n---\nBody\n",
+            "bool_item": "---\nagents: [true]\n---\nBody\n",
+            "null_item": "---\nagents: [null]\n---\nBody\n",
+            "duplicate_agent": "---\nagents: [orchestrator, orchestrator]\n---\nBody\n",
+            "invalid_slug": "---\nagents: [../evil]\n---\nBody\n",
+            "duplicate_key": "---\nagents: [orchestrator]\nagents: [advisor]\n---\nBody\n",
+            "unknown_key": "---\nscope: global\n---\nBody\n",
+            "tabs": "---\nagents:\n\t- orchestrator\n---\nBody\n",
+            "mixed_tabs": "---\nagents:\n \t- orchestrator\n---\nBody\n",
+            "empty_body": "---\nagents: [orchestrator]\n---\n   \n",
+        }
+        for label, content in cases.items():
+            with self.subTest(case=label):
+                p = _write_text(self.root / f"bad-{label}.md", content)
+                with self.assertRaises(ValueError) as ctx:
+                    setup_agents.parse_rule_source(p)
+                if label in ("tabs", "mixed_tabs"):
+                    self.assertIn("tabs", str(ctx.exception))
+
+    def test_partition_rules_for_harness(self) -> None:
+        agents = [
+            self._agent("orchestrator", "primary"),
+            self._agent("advisor", "subagent"),
+            self._agent("explorer", "subagent"),
+        ]
+        r_global = setup_agents.RuleSource("global", "G", self.root / "global.md", agents=None)
+        r_primary = setup_agents.RuleSource(
+            "primary-mix", "P", self.root / "primary-mix.md", agents=("orchestrator", "advisor")
+        )
+        r_sub = setup_agents.RuleSource(
+            "sub-only", "S", self.root / "sub-only.md", agents=("explorer", "advisor")
+        )
+        rules = [r_global, r_primary, r_sub]
+
+        for harness in ("opencode", "antigravity"):
+            with self.subTest(harness=harness):
+                g_rules, p_rules = setup_agents._partition_rules_for_harness(harness, agents, rules)
+                self.assertEqual([r.name for r in g_rules], ["global"])
+                self.assertEqual([r.name for r in p_rules["orchestrator"]], ["primary-mix"])
+                self.assertEqual([r.name for r in p_rules["advisor"]], ["primary-mix", "sub-only"])
+                self.assertEqual([r.name for r in p_rules["explorer"]], ["sub-only"])
+
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                g_rules, p_rules = setup_agents._partition_rules_for_harness(harness, agents, rules)
+                self.assertEqual([r.name for r in g_rules], ["global", "primary-mix"])
+                self.assertNotIn("orchestrator", p_rules)
+                self.assertEqual([r.name for r in p_rules["advisor"]], ["sub-only"])
+                self.assertEqual([r.name for r in p_rules["explorer"]], ["sub-only"])
+
+        for harness in ("claude", "codex"):
+            with self.subTest(empty_agents_harness=harness):
+                with self.assertRaises(ValueError):
+                    setup_agents._partition_rules_for_harness(harness, [], [r_sub])
+
+    def test_empty_global_rules_clears_managed_blocks_and_prunes(self) -> None:
+        home = self.root / "home"
+        agents = [self._agent("orchestrator", "primary"), self._agent("sub", "subagent")]
+        models_cfg = {h: {"orchestrator": "m1", "sub": "m1"} for h in setup_agents.ALL_TARGETS}
+        models_path = self.root / "models.yaml"
+        scoped_only = [
+            setup_agents.RuleSource(
+                "sub-only", "Scoped rule.", self.root / "sub-only.md", agents=("sub",)
+            )
+        ]
+
+        # OpenCode & Codex: clear pre-existing managed block while keeping user prose
+        oc_md = _write_text(
+            home / ".config" / "opencode" / "AGENTS.md",
+            f"User intro.\n\n{setup_agents.BLOCK_BEGIN}\nOld rule\n{setup_agents.BLOCK_END}\n\nUser footer.\n",
+        )
+        cx_md = _write_text(
+            home / ".codex" / "AGENTS.md",
+            f"Codex note.\n{setup_agents.BLOCK_BEGIN}\nOld codex\n{setup_agents.BLOCK_END}\n",
+        )
+        inst = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_opencode(
+                home, agents, scoped_only, models_cfg, models_path, inst,
+                do_agents=True, do_rules=True, prune=True, agy_model_mode="tier",
+            )
+            setup_agents.install_codex(
+                home, agents, scoped_only, models_cfg, models_path, inst,
+                do_agents=True, do_rules=True, prune=True, agy_model_mode="tier",
+            )
+        oc_after = oc_md.read_text(encoding="utf-8")
+        cx_after = cx_md.read_text(encoding="utf-8")
+        self.assertNotIn(setup_agents.BLOCK_BEGIN, oc_after)
+        self.assertIn("User intro.", oc_after)
+        self.assertIn("User footer.", oc_after)
+        self.assertNotIn(setup_agents.BLOCK_BEGIN, cx_after)
+        self.assertIn("Codex note.", cx_after)
+
+        check_inst = setup_agents.Installer(check=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_opencode(
+                home, agents, scoped_only, models_cfg, models_path, check_inst,
+                do_agents=True, do_rules=True, prune=True, agy_model_mode="tier",
+            )
+            setup_agents.install_codex(
+                home, agents, scoped_only, models_cfg, models_path, check_inst,
+                do_agents=True, do_rules=True, prune=True, agy_model_mode="tier",
+            )
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(setup_agents._finish_installer_summary(check_inst), 0)
+
+        # Orphan BLOCK_END must still raise ValueError when global_rules is empty
+        orphan_home = self.root / "orphan-home"
+        _write_text(
+            orphan_home / ".config" / "opencode" / "AGENTS.md",
+            f"User prose.\n{setup_agents.BLOCK_END}\n",
+        )
+        _write_text(
+            orphan_home / ".codex" / "AGENTS.md",
+            f"User prose.\n{setup_agents.BLOCK_END}\n",
+        )
+        for fn in (setup_agents.install_opencode, setup_agents.install_codex):
+            with self.subTest(orphan_end=fn.__name__):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(ValueError):
+                        fn(
+                            orphan_home, agents, scoped_only, models_cfg, models_path,
+                            setup_agents.Installer(),
+                            do_agents=False, do_rules=True, prune=False, agy_model_mode="tier",
+                        )
+
+        # Absent AGENTS.md must not be created when global_rules is empty
+        absent_home = self.root / "absent-home"
+        inst_absent = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_opencode(
+                absent_home, agents, scoped_only, models_cfg, models_path, inst_absent,
+                do_agents=False, do_rules=True, prune=False, agy_model_mode="tier",
+            )
+            setup_agents.install_codex(
+                absent_home, agents, scoped_only, models_cfg, models_path, inst_absent,
+                do_agents=False, do_rules=True, prune=False, agy_model_mode="tier",
+            )
+        self.assertFalse((absent_home / ".config" / "opencode" / "AGENTS.md").exists())
+        self.assertFalse((absent_home / ".codex" / "AGENTS.md").exists())
+
+        # Claude & Antigravity: stale managed rules pruned under --prune when global_rules is empty
+        stale_claude = _write_text(
+            home / ".claude" / "rules" / "old.md",
+            f"<!-- {setup_agents.MANAGED_TAG} from old.md -->\nOld\n",
+        )
+        stale_agy = _write_text(
+            home / ".gemini" / "config" / "rules" / "old.md",
+            f"---\n# {setup_agents.MANAGED_TAG} from old.md\ntrigger: always_on\n---\nOld\n",
+        )
+        inst_prune = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_claude(
+                home, agents, [], models_cfg, models_path, inst_prune,
+                do_agents=False, do_rules=True, prune=True, agy_model_mode="tier",
+            )
+            setup_agents.install_antigravity(
+                home, agents, [], models_cfg, models_path, inst_prune,
+                do_agents=False, do_rules=True, prune=True, agy_model_mode="tier",
+            )
+        self.assertFalse(stale_claude.exists())
+        self.assertFalse(stale_agy.exists())
+
+    def test_no_rules_still_compiles_scoped_rules_and_skips_agy_limit(self) -> None:
+        home = self.root / "home"
+        agent_dir = self.root / "agents"
+        rule_dir = self.root / "rules"
+        skill_dir = self.root / "skills"
+        skill_dir.mkdir()
+        _write_text(
+            agent_dir / "orchestrator.md",
+            '---\ndescription: "Orch"\nmode: primary\npermissions: []\n---\nBase\n',
+        )
+        _write_text(
+            rule_dir / "scoped.md",
+            "---\nagents: [orchestrator]\n---\nScoped instructions.\n",
+        )
+        _write_text(
+            rule_dir / "huge.md",
+            "A" * (setup_agents.AGY_RULE_BYTE_LIMIT + 500) + "\n",
+        )
+        models_path = _write_text(
+            self.root / "models.yaml",
+            "agents:\n  antigravity:\n    orchestrator: google-ai/gemini-4-neon#high\n",
+        )
+        skills_cfg_path = _write_text(self.root / "skills.yaml", "default_enabled: false\n")
+
+        stderr = io.StringIO()
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+             contextlib.redirect_stderr(stderr), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = setup_agents.main(
+                [
+                    "--home", str(home),
+                    "--targets", "antigravity",
+                    "--models", str(models_path),
+                    "--skills-config", str(skills_cfg_path),
+                    "--no-rules",
+                    "--no-skills",
+                ]
+            )
+        self.assertEqual(rc, 0, stderr.getvalue())
+        orch = (home / ".gemini" / "config" / "agents" / "orchestrator.md").read_text(encoding="utf-8")
+        self.assertIn("<!-- rule: scoped -->\nScoped instructions.", orch)
+        self.assertFalse((home / ".gemini" / "config" / "rules").exists())
+
+    def test_agy_rule_byte_limit_unit_and_upfront_abort(self) -> None:
+        header = f"---\n# {setup_agents.MANAGED_TAG} from lim.md\ntrigger: always_on\n---\n"
+        # Account for trailing newline added by render_agy_rule
+        exact_body = "x" * (setup_agents.AGY_RULE_BYTE_LIMIT - len(header.encode("utf-8")) - 1)
+        exact_rule = setup_agents.RuleSource("lim", exact_body, self.root / "lim.md")
+        rendered = setup_agents.render_agy_rule(exact_rule)
+        self.assertEqual(len(rendered.encode("utf-8")), setup_agents.AGY_RULE_BYTE_LIMIT)
+
+        too_big = setup_agents.RuleSource("lim", exact_body + "x", self.root / "lim.md")
+        with self.assertRaises(ValueError):
+            setup_agents.render_agy_rule(too_big)
+
+        home = self.root / "home"
+        agent_dir = self.root / "agents"
+        rule_dir = self.root / "rules"
+        skill_dir = self.root / "skills"
+        skill_dir.mkdir()
+        _write_text(
+            agent_dir / "orchestrator.md",
+            '---\ndescription: "Orch"\nmode: primary\npermissions: []\n---\nBase\n',
+        )
+        _write_text(rule_dir / "huge.md", "y" * (setup_agents.AGY_RULE_BYTE_LIMIT + 1) + "\n")
+        models_path = _write_text(
+            self.root / "models.yaml",
+            (
+                "agents:\n"
+                "  opencode:\n    orchestrator: anthropic/claude-sonnet-4\n"
+                "  claude:\n    orchestrator: sonnet\n"
+                "  codex:\n    orchestrator: openai/gpt-5\n"
+                "  antigravity:\n    orchestrator: google-ai/gemini-4-neon#high\n"
+            ),
+        )
+        skills_cfg_path = _write_text(self.root / "skills.yaml", "default_enabled: false\n")
+
+        stderr = io.StringIO()
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+             contextlib.redirect_stderr(stderr), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = setup_agents.main(
+                [
+                    "--home", str(home),
+                    "--targets", "opencode,claude,codex,antigravity",
+                    "--models", str(models_path),
+                    "--skills-config", str(skills_cfg_path),
+                    "--no-skills",
+                ]
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("byte", stderr.getvalue())
+        self.assertFalse(home.exists())
+
+    def test_update_managed_block_rejects_bad_markers(self) -> None:
+        B = setup_agents.BLOCK_BEGIN
+        E = setup_agents.BLOCK_END
+        bad_existing = [
+            f"pre\n{B}\nunclosed\n",
+            f"pre\n{E}\nno begin\n",
+            f"{B}\na\n{E}\n{B}\nb\n{E}\n",
+            f"{E}\nreversed\n{B}\n",
+        ]
+        for existing in bad_existing:
+            with self.subTest(existing=existing):
+                with self.assertRaises(ValueError):
+                    setup_agents.update_managed_block(existing, "payload")
+        for bad_payload in (f"before {B} after", f"before {E} after"):
+            with self.subTest(payload=bad_payload):
+                with self.assertRaises(ValueError):
+                    setup_agents.update_managed_block(None, bad_payload)
+
+
+class LocalConcurrencyAndAgyModeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _agent(self, name: str, mode: str, perms=()) -> setup_agents.AgentSource:
+        return setup_agents.AgentSource(
+            name=name,
+            description=f"{name} desc",
+            mode=mode,
+            permissions=tuple(perms),
+            body="Body.",
+            source_path=self.root / f"{name}.md",
+        )
+
+    def test_local_provider_injects_concurrency_across_all_renderers(self) -> None:
+        P = setup_agents.Permission
+        agents = [
+            self._agent("orchestrator", "primary", [P("shell", "*", "ask")]),
+            self._agent("local-a", "subagent", [P("shell", "*", "ask")]),
+            self._agent("local-b", "subagent", [P("shell", "*", "ask")]),
+            self._agent("cloud-sub", "subagent", [P("shell", "*", "ask")]),
+        ]
+        local_models = {
+            h: {
+                "orchestrator": "anthropic/claude-sonnet-4#high",
+                "local-a": "local/llama-server",
+                "local-b": "LOCAL/foo",
+                "cloud-sub": "anthropic/claude-sonnet-4#low",
+            }
+            for h in setup_agents.ALL_TARGETS
+        }
+        cloud_models = {
+            h: {a.name: "anthropic/claude-sonnet-4#high" for a in agents}
+            for h in setup_agents.ALL_TARGETS
+        }
+        models_path = self.root / "models.yaml"
+
+        install_specs = [
+            ("opencode", setup_agents.install_opencode, Path(".config/opencode/agents/orchestrator.md")),
+            ("claude", setup_agents.install_claude, Path(".claude/agents/orchestrator.md")),
+            ("codex", setup_agents.install_codex, Path(".codex/agents/orchestrator.toml")),
+            ("antigravity", setup_agents.install_antigravity, Path(".gemini/config/agents/orchestrator.md")),
+        ]
+        for harness, fn, rel_out in install_specs:
+            with self.subTest(harness=harness, case="local"):
+                home = self.root / f"local-{harness}"
+                inst = setup_agents.Installer()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fn(
+                        home=home, agents=agents, rules=[], models_cfg=local_models,
+                        models_path=models_path, installer=inst,
+                        do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                    )
+                text = (home / rel_out).read_text(encoding="utf-8")
+                self.assertIn("\n## Local runtime concurrency\n", text)
+                conc_section = text.split("\n## Local runtime concurrency\n", 1)[1]
+                self.assertIn("`local-a`, `local-b`", conc_section)
+                self.assertNotIn("`cloud-sub`", conc_section)
+                self.assertIn("never in parallel with themselves or with each other", conc_section)
+                self.assertIn("even across independent repositories", conc_section)
+
+            with self.subTest(harness=harness, case="cloud_only"):
+                home = self.root / f"cloud-{harness}"
+                inst = setup_agents.Installer()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fn(
+                        home=home, agents=agents, rules=[], models_cfg=cloud_models,
+                        models_path=models_path, installer=inst,
+                        do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                    )
+                text = (home / rel_out).read_text(encoding="utf-8")
+                self.assertNotIn("## Local runtime concurrency", text)
+
+        # Whitespace-padded shell_denied_subagents normalized cleanly
+        agy_out = setup_agents.render_agy_agent(
+            agents[0],
+            "google-ai/gemini-4-neon#high",
+            shell_denied_subagents=["  explorer  ", "", "   ", "advisor", "explorer"],
+            local_subagents=["  local-b  ", "", "   ", "local-a", "local-a"],
+        )
+        self.assertIn("`advisor`, `explorer`", agy_out)
+        self.assertIn("`local-a`, `local-b`", agy_out)
+
+    def test_install_antigravity_model_modes(self) -> None:
+        agents = [
+            self._agent("orchestrator", "primary"),
+            self._agent("explorer", "subagent"),
+        ]
+        models_cfg = {
+            "antigravity": {
+                "orchestrator": "google-ai/gemini-4-neon#high",
+                "explorer": "google-ai/gemini-4-helium#medium",
+            }
+        }
+        for mode, expect_table, expect_sub_model in (
+            ("tier", True, None),
+            ("display", False, 'model: "Gemini Helium (Medium)"'),
+            ("raw", False, 'model: "google-ai/gemini-4-helium#medium"'),
+        ):
+            with self.subTest(agy_model_mode=mode):
+                home = self.root / f"agy-{mode}"
+                inst = setup_agents.Installer()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    setup_agents.install_antigravity(
+                        home=home, agents=agents, rules=[], models_cfg=models_cfg,
+                        models_path=self.root / "models.yaml", installer=inst,
+                        do_agents=True, do_rules=False, prune=False, agy_model_mode=mode,
+                    )
+                agents_dir = home / ".gemini" / "config" / "agents"
+                orch = (agents_dir / "orchestrator.md").read_text(encoding="utf-8")
+                sub = (agents_dir / "explorer.md").read_text(encoding="utf-8")
+                if expect_table:
+                    self.assertIn("## Antigravity subagent models", orch)
+                    self.assertNotIn("\nmodel:", sub)
+                else:
+                    self.assertNotIn("## Antigravity subagent models", orch)
+                    self.assertIn(expect_sub_model, sub)
+
+
+class AtomicWritesAndSkillSwapTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            d = Path(dirpath)
+            if not d.is_symlink():
+                try:
+                    os.chmod(d, (d.lstat().st_mode & 0o777) | 0o700)
+                except OSError:
+                    pass
+            for name in filenames:
+                f = d / name
+                if not f.is_symlink():
+                    try:
+                        os.chmod(f, (f.lstat().st_mode & 0o777) | 0o600)
+                    except OSError:
+                        pass
+        self.tmp.cleanup()
+
+    def _skill(self, name: str, files) -> setup_agents.SkillSource:
+        return setup_agents.SkillSource(
+            name=name,
+            rel_source=name,
+            source_dir=self.root / "src" / name,
+            files=tuple(
+                setup_agents.SkillFile(rel_path=rel, content=data, executable=exe)
+                for rel, data, exe in files
+            ),
+        )
+
+    def test_atomic_write_bytes_modes_cleanup_long_name_and_dangling_symlink(self) -> None:
+        non_exec = self.root / "plain.txt"
+        exec_file = self.root / "run.sh"
+        old_umask = os.umask(0o027)
+        try:
+            setup_agents._atomic_write_bytes(non_exec, b"data", executable=False)
+            setup_agents._atomic_write_bytes(exec_file, b"#!/bin/sh\n", executable=True)
+            self.assertEqual(stat.S_IMODE(non_exec.lstat().st_mode), 0o640)
+            self.assertEqual(stat.S_IMODE(exec_file.lstat().st_mode), 0o750)
+        finally:
+            os.umask(old_umask)
+
+        # Zero .tmp leftovers on BaseException
+        target = self.root / "keep.txt"
+        target.write_bytes(b"ORIG")
+        with mock.patch.object(os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                setup_agents._atomic_write_bytes(target, b"NEW")
+        self.assertEqual(target.read_bytes(), b"ORIG")
+        leftovers = [p.name for p in self.root.iterdir() if p.name.startswith(".") and ".tmp." in p.name]
+        self.assertEqual(leftovers, [])
+
+        # Long filename (210 chars) without ENAMETOOLONG
+        long_path = self.root / ("a" * 207 + ".md")
+        self.assertEqual(len(long_path.name), 210)
+        setup_agents._atomic_write_bytes(long_path, b"long-ok")
+        self.assertEqual(long_path.read_bytes(), b"long-ok")
+
+        # Atomic dangling-symlink replacement without touching symlink target
+        missing_target = self.root / "never-created.txt"
+        dangling = self.root / "dangling.md"
+        dangling.symlink_to(missing_target)
+        setup_agents._atomic_write_bytes(dangling, b"replaced")
+        self.assertFalse(dangling.is_symlink())
+        self.assertEqual(dangling.read_bytes(), b"replaced")
+        self.assertFalse(missing_target.exists())
+
+    def test_installer_write_directory_collision(self) -> None:
+        colliding_dir = self.root / "dir-at-file-path"
+        colliding_dir.mkdir()
+        inst = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            inst.write(colliding_dir, "content")
+        self.assertEqual(inst.conflicts, [colliding_dir])
+        self.assertTrue(colliding_dir.is_dir())
+
+    def test_sync_skill_type_transitions(self) -> None:
+        dest = self.root / "skills" / "trans"
+        skill_v1 = self._skill(
+            "trans",
+            [
+                ("SKILL.md", b"---\nname: trans\n---\nv1\n", False),
+                ("foo", b"was-file", False),
+                ("bar/old.txt", b"was-dir", False),
+            ],
+        )
+        inst = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            inst.sync_skill(dest, skill_v1)
+
+        # Plant a symlink at baz inside installed skill dir
+        (dest / "baz").symlink_to(self.root / "nowhere")
+
+        skill_v2 = self._skill(
+            "trans",
+            [
+                ("SKILL.md", b"---\nname: trans\n---\nv2\n", False),
+                ("foo/new.txt", b"now-dir", False),
+                ("baz/new.txt", b"now-real-dir", False),
+                ("bar", b"#!/bin/sh\necho ok\n", True),
+            ],
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            inst.sync_skill(dest, skill_v2)
+
+        self.assertTrue((dest / "foo").is_dir())
+        self.assertEqual((dest / "foo" / "new.txt").read_bytes(), b"now-dir")
+        self.assertFalse((dest / "baz").is_symlink())
+        self.assertTrue((dest / "baz").is_dir())
+        self.assertEqual((dest / "baz" / "new.txt").read_bytes(), b"now-real-dir")
+        self.assertTrue((dest / "bar").is_file())
+        self.assertTrue(bool((dest / "bar").lstat().st_mode & 0o100))
+
+        check_inst = setup_agents.Installer(check=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            check_inst.sync_skill(dest, skill_v2)
+        self.assertEqual(check_inst.drifted, [])
+        self.assertEqual(check_inst.missing, [])
+        self.assertEqual(check_inst.conflicts, [])
+        self.assertEqual(check_inst.unchanged, [dest])
+
+    def test_sync_skill_force_rollback_and_readonly_unmanaged_cleanup(self) -> None:
+        parent = self.root / "skills"
+        dest = parent / "user-skill"
+        _write_text(dest / "notes.txt", "USER DATA")
+        skill = self._skill("user-skill", [("SKILL.md", b"---\nname: user-skill\n---\nNew\n", False)])
+
+        real_replace = os.replace
+        calls = {"n": 0}
+
+        def fail_second_replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("simulated swap failure")
+            return real_replace(src, dst)
+
+        inst_rb = setup_agents.Installer(force=True)
+        with mock.patch.object(os, "replace", side_effect=fail_second_replace):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(OSError):
+                    inst_rb.sync_skill(dest, skill)
+        self.assertTrue(dest.is_dir())
+        self.assertEqual((dest / "notes.txt").read_text(encoding="utf-8"), "USER DATA")
+        leftovers = [p.name for p in parent.iterdir() if p.name.startswith(".")]
+        self.assertEqual(leftovers, [])
+
+        # Read-only unmanaged subdir (0o444 file / 0o555 dir) replaced cleanly with --force
+        ro_sub = dest / "ro_sub"
+        ro_file = _write_text(ro_sub / "ro.txt", "readonly")
+        os.chmod(ro_file, 0o444)
+        os.chmod(ro_sub, 0o555)
+        inst_force = setup_agents.Installer(force=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            inst_force.sync_skill(dest, skill)
+        self.assertTrue(setup_agents._has_skill_marker(dest))
+        self.assertFalse(ro_sub.exists())
+        leftovers_after = [p.name for p in parent.iterdir() if p.name.startswith(".")]
+        self.assertEqual(leftovers_after, [])
+
+
+class ModelsTomlAndWatchHardeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_load_models_yaml_validation_errors(self) -> None:
+        cases = {
+            "unknown_top_key": "extra: true\nagents:\n  claude:\n    orch: sonnet\n",
+            "unknown_harness": "agents:\n  bogus:\n    orch: sonnet\n",
+            "alias_collision": (
+                "agents:\n"
+                "  agy:\n    orch: google-ai/gemini-4-neon#high\n"
+                "  antigravity:\n    orch: google-ai/gemini-4-neon#high\n"
+            ),
+            "duplicate_harness": (
+                "agents:\n"
+                "  claude:\n    a: sonnet\n"
+                "  claude:\n    b: opus\n"
+            ),
+            "duplicate_agent": "agents:\n  claude:\n    a: sonnet\n    a: opus\n",
+            "unexpected_indent_after_scalar": (
+                "agents:\n"
+                "  claude:\n"
+                "    a: sonnet\n"
+                "      b: opus\n"
+            ),
+            "invalid_agent_slug": "agents:\n  claude:\n    ../evil: sonnet\n",
+            "tabs_harness": "agents:\n \tclaude:\n    worker: sonnet#high\n",
+            "tabs_agent": "agents:\n  claude:\n  \tworker: sonnet#high\n",
+        }
+        for label, content in cases.items():
+            with self.subTest(case=label):
+                p = _write_text(self.root / f"models-{label}.yaml", content)
+                with self.assertRaises(ValueError) as ctx:
+                    setup_agents.load_models_yaml(p)
+                if label in ("tabs_harness", "tabs_agent"):
+                    self.assertIn("tabs", str(ctx.exception))
+
+        skills_tabs = _write_text(
+            self.root / "skills-mixed-tabs.yaml",
+            "agents:\n \torchestrator: [pr]\n",
+        )
+        with self.assertRaises(ValueError) as ctx:
+            setup_agents.load_skills_config(skills_tabs)
+        self.assertIn("tabs", str(ctx.exception))
+
+    def test_run_sync_rejects_unknown_model_and_rule_agents(self) -> None:
+        home = self.root / "home"
+        agent_dir = self.root / "agents"
+        rule_dir = self.root / "rules"
+        skill_dir = self.root / "skills"
+        rule_dir.mkdir()
+        skill_dir.mkdir()
+        _write_text(
+            agent_dir / "orch.md",
+            '---\ndescription: "Orch"\nmode: primary\npermissions: []\n---\nBody\n',
+        )
+        skills_cfg_path = _write_text(self.root / "skills.yaml", "default_enabled: false\n")
+
+        bad_models = _write_text(
+            self.root / "bad-models.yaml",
+            "agents:\n  claude:\n    orch: opus\n    stale: sonnet\n",
+        )
+        stderr = io.StringIO()
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+             contextlib.redirect_stderr(stderr), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = setup_agents.main(
+                [
+                    "--home", str(home),
+                    "--targets", "claude",
+                    "--models", str(bad_models),
+                    "--skills-config", str(skills_cfg_path),
+                    "--no-skills",
+                ]
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("stale", stderr.getvalue())
+        self.assertFalse(home.exists())
+
+        _write_text(rule_dir / "bad.md", "---\nagents: [ghost]\n---\nBody\n")
+        good_models = _write_text(
+            self.root / "good-models.yaml",
+            "agents:\n  claude:\n    orch: opus\n",
+        )
+        stderr_rule = io.StringIO()
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+             contextlib.redirect_stderr(stderr_rule), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = setup_agents.main(
+                [
+                    "--home", str(home),
+                    "--targets", "claude",
+                    "--models", str(good_models),
+                    "--skills-config", str(skills_cfg_path),
+                    "--no-agents",
+                    "--no-skills",
+                ]
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("ghost", stderr_rule.getvalue())
+        self.assertFalse(home.exists())
+
+    def test_upfront_codex_toml_validation_and_del_escape(self) -> None:
+        self.assertEqual(setup_agents._toml_str("a\x7fb"), '"a\\u007fb"')
+        with self.assertRaises(ValueError):
+            setup_agents._toml_multiline("a\x0cb")
+
+        parsed_ff_rule = setup_agents.parse_rule_source(
+            _write_text(self.root / "ff-rule.md", "---\nagents: [sub]\n---\nBad\x0crule\n")
+        )
+        self.assertIn("\x0c", parsed_ff_rule.content)
+
+        models_yaml = (
+            "agents:\n"
+            "  opencode:\n    orch: anthropic/claude-sonnet-4\n    sub: anthropic/claude-sonnet-4\n"
+            "  claude:\n    orch: sonnet\n    sub: sonnet\n"
+            "  codex:\n    orch: openai/gpt-5\n    sub: openai/gpt-5\n"
+        )
+        cases = [
+            ("body_ctrl", '---\ndescription: "Orch"\nmode: primary\npermissions: []\n---\nBad\x0cbody\n', None),
+            (
+                "rule_ctrl",
+                '---\ndescription: "Orch"\nmode: primary\npermissions: []\n---\nOK\n',
+                "---\nagents: [sub]\n---\nBad\x0crule\n",
+            ),
+            ("desc_del", '---\ndescription: "Orch\x7f"\nmode: primary\npermissions: []\n---\nOK\n', None),
+        ]
+        for label, agent_text, rule_text in cases:
+            with self.subTest(case=label):
+                case_root = self.root / label
+                home = case_root / "home"
+                agent_dir = case_root / "agents"
+                rule_dir = case_root / "rules"
+                skill_dir = case_root / "skills"
+                rule_dir.mkdir(parents=True)
+                skill_dir.mkdir(parents=True)
+                _write_text(agent_dir / "orch.md", agent_text)
+                _write_text(
+                    agent_dir / "sub.md",
+                    '---\ndescription: "Sub"\nmode: subagent\npermissions: []\n---\nOK\n',
+                )
+                if rule_text is not None:
+                    _write_text(rule_dir / "r.md", rule_text)
+                models_path = _write_text(case_root / "models.yaml", models_yaml)
+                skills_cfg_path = _write_text(case_root / "skills.yaml", "default_enabled: false\n")
+
+                stderr = io.StringIO()
+                with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+                     mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+                     mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+                     contextlib.redirect_stderr(stderr), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    rc = setup_agents.main(
+                        [
+                            "--home", str(home),
+                            "--targets", "opencode,claude,codex",
+                            "--models", str(models_path),
+                            "--skills-config", str(skills_cfg_path),
+                            "--no-skills",
+                        ]
+                    )
+                self.assertEqual(rc, 1)
+                self.assertFalse(home.exists())
+
+    def test_snapshot_mtimes_and_watch_resilience(self) -> None:
+        agent_dir = self.root / "agents"
+        rule_dir = self.root / "rules"
+        skill_dir = self.root / "skills"
+        rule_dir.mkdir()
+        skill_dir.mkdir()
+        good_agent = _write_text(agent_dir / "good.md", "ok")
+        bad_agent = _write_text(agent_dir / "bad.md", "vanishing")
+        models_path = _write_text(self.root / "models.yaml", "agents: {}\n")
+        skills_cfg_path = _write_text(self.root / "skills.yaml", "default_enabled: false\n")
+
+        orig_stat = Path.stat
+
+        def flaky_stat(self_path, *args, **kwargs):
+            if self_path == bad_agent:
+                raise OSError("transient stat error")
+            return orig_stat(self_path, *args, **kwargs)
+
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+             mock.patch.object(Path, "stat", flaky_stat):
+            snap = setup_agents.snapshot_mtimes(models_path, skills_cfg_path)
+        self.assertIn(good_agent, snap)
+        self.assertNotIn(bad_agent, snap)
+
+        # --watch survives transient OSError and logs non-zero run_sync exit code to stderr
+        stderr = io.StringIO()
+        snap_side_effect = [
+            {good_agent: 1.0},
+            OSError("transient watch failure"),
+            {good_agent: 2.0},
+        ]
+        sleep_side_effect = [None, None, KeyboardInterrupt()]
+        with mock.patch.object(setup_agents, "run_sync", side_effect=[0, 1]) as mock_sync, \
+             mock.patch.object(setup_agents, "snapshot_mtimes", side_effect=snap_side_effect), \
+             mock.patch.object(setup_agents.time, "sleep", side_effect=sleep_side_effect), \
+             contextlib.redirect_stderr(stderr), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = setup_agents.main(
+                [
+                    "--home", str(self.root / "home"),
+                    "--targets", "claude",
+                    "--models", str(models_path),
+                    "--skills-config", str(skills_cfg_path),
+                    "--no-skills",
+                    "--watch",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_sync.call_count, 2)
+        err_text = stderr.getvalue()
+        self.assertIn("transient watch failure", err_text)
+        self.assertIn("exited with code 1", err_text)
 
 
 if __name__ == "__main__":

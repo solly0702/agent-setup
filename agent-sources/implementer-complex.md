@@ -11,6 +11,7 @@ permissions:
   - { action: edit, resource: "*ai-agents/setup-agents.py", effect: deny }
   - { action: edit, resource: "*ai-agents/models.yaml", effect: deny }
   - { action: edit, resource: "*ai-agents/agy-default.zsh", effect: deny }
+  - { action: edit, resource: "*ai-agents/skills_index.md", effect: deny }
   - { action: edit, resource: "*ai-agents/skills/*", effect: deny }
   - { action: edit, resource: "~/.config/opencode/*", effect: deny }
   - { action: edit, resource: "~/.claude/*", effect: deny }
