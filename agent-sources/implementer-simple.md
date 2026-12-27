@@ -6,13 +6,13 @@ permissions:
   - { action: edit, resource: "*.git", effect: deny }
   - { action: edit, resource: "~/.gitconfig", effect: deny }
   - { action: edit, resource: "~/.config/git/*", effect: deny }
-  - { action: edit, resource: "*ai-agents/agent-sources/*", effect: deny }
-  - { action: edit, resource: "*ai-agents/rule-sources/*", effect: deny }
-  - { action: edit, resource: "*ai-agents/setup-agents.py", effect: deny }
-  - { action: edit, resource: "*ai-agents/models.yaml", effect: deny }
-  - { action: edit, resource: "*ai-agents/agy-default.zsh", effect: deny }
-  - { action: edit, resource: "*ai-agents/skills_index.md", effect: deny }
-  - { action: edit, resource: "*ai-agents/skills/*", effect: deny }
+  - { action: edit, resource: "*agent-setup/agent-sources/*", effect: deny }
+  - { action: edit, resource: "*agent-setup/rule-sources/*", effect: deny }
+  - { action: edit, resource: "*agent-setup/setup-agents.py", effect: deny }
+  - { action: edit, resource: "*agent-setup/models.yaml", effect: deny }
+  - { action: edit, resource: "*agent-setup/agy-default.zsh", effect: deny }
+  - { action: edit, resource: "*agent-setup/skills_index.md", effect: deny }
+  - { action: edit, resource: "*agent-setup/skills/*", effect: deny }
   - { action: edit, resource: "~/.config/opencode/*", effect: deny }
   - { action: edit, resource: "~/.claude/*", effect: deny }
   - { action: edit, resource: "~/.codex/*", effect: deny }

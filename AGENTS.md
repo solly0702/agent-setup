@@ -1,4 +1,4 @@
-# ai-agents
+# agent-setup
 
 Single-source compiler (`setup-agents.py`, Python 3.9.9 stdlib-only) that renders `agent-sources/*`, `rule-sources/*`, `skills/*`, `skills.yaml`, and `models.yaml` into OpenCode, Claude Code, Codex CLI, and Antigravity CLI configs.
 

@@ -67,6 +67,7 @@ TARGET_ALIASES = {"agy": "antigravity"}
 # global so plain default sessions never lose core workflow or style rules.
 PRIMARY_AGENT_HARNESSES = frozenset({"antigravity", "opencode"})
 
+# Why: Keep legacy ai-agents ownership tokens unchanged so existing installed files, skills, and managed blocks stay owned without conflicts or duplicate blocks.
 MANAGED_TAG = "Managed by ai-agents/setup-agents.py"
 SKILL_MARKER_FILE = ".managed-by-ai-agents"
 BLOCK_BEGIN = "<!-- BEGIN ai-agents-setup (managed by ai-agents/setup-agents.py) -->"
@@ -2287,7 +2288,7 @@ def render_agy_wrapper(agent_name: str, model_spec: str) -> str:
         f"# {MANAGED_TAG} from models.yaml ({model_spec})\n"
         "# Shell wrapper to default Antigravity CLI (`agy`) sessions to the orchestrator agent.\n"
         "# Source from ~/.zshrc:\n"
-        "#   source ~/ai-agents/agy-default.zsh\n"
+        "#   source ~/agent-setup/agy-default.zsh\n"
         "\n"
         "agy() {\n"
         '  case "${1-}" in\n'
@@ -3466,7 +3467,7 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Install ai-agents sources + models.yaml into OpenCode, Claude Code, Codex CLI, and Antigravity CLI."
+        description="Install agent-setup sources + models.yaml into OpenCode, Claude Code, Codex CLI, and Antigravity CLI."
     )
     parser.add_argument(
         "--targets",
@@ -3536,7 +3537,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--prune-unmanaged",
         action="store_true",
-        help="Also remove unmanaged extra agent/rule/skill entries in target dirs so they mirror ai-agents/ 1-to-1 (implies --prune; dot-entries in skill dirs are always preserved).",
+        help="Also remove unmanaged extra agent/rule/skill entries in target dirs so they mirror agent-setup/ 1-to-1 (implies --prune; dot-entries in skill dirs are always preserved).",
     )
     parser.add_argument(
         "--watch",

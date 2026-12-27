@@ -1,5 +1,5 @@
 ## Agent routing
-Route work by agent name, not by model or runtime. Each agent's backing model and reasoning effort are configured per harness in `~/ai-agents/models.yaml` and rendered into its installed agent file by `setup-agents.py`.
+Route work by agent name, not by model or runtime. Each agent's backing model and reasoning effort are configured per harness in `~/agent-setup/models.yaml` and rendered into its installed agent file by `setup-agents.py`.
 
 | Agent | Role and routing scope |
 |---|---|

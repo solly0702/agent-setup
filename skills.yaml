@@ -1,5 +1,5 @@
 # Centralized skill enablement and per-agent bindings for setup-agents.py
-# Local skill catalog lives in ~/ai-agents/skills/* (zero prompt cost unless enabled here).
+# Local skill catalog lives in ~/agent-setup/skills/* (zero prompt cost unless enabled here).
 
 default_enabled: false
 

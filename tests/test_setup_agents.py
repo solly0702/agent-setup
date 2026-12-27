@@ -2000,5 +2000,95 @@ class ModelsTomlAndWatchHardeningTests(unittest.TestCase):
         self.assertIn("exited with code 1", err_text)
 
 
+class RenameRegressionTests(unittest.TestCase):
+    def test_protected_edit_denies_and_agy_wrapper_target_agent_setup(self) -> None:
+        expected_resources = {
+            "*agent-setup/agent-sources/*",
+            "*agent-setup/rule-sources/*",
+            "*agent-setup/setup-agents.py",
+            "*agent-setup/models.yaml",
+            "*agent-setup/agy-default.zsh",
+            "*agent-setup/skills_index.md",
+            "*agent-setup/skills/*",
+        }
+        agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
+        for name in ("implementer-complex", "implementer-simple"):
+            with self.subTest(agent=name):
+                edit_denies = {
+                    p.resource
+                    for p in agents[name].permissions
+                    if p.action == "edit" and p.effect == "deny"
+                }
+                self.assertTrue(expected_resources.issubset(edit_denies))
+                self.assertFalse(any("ai-agents" in r for r in edit_denies))
+
+        wrapper = setup_agents.render_agy_wrapper("orchestrator", "google-ai/gemini-4-neon#high")
+        self.assertIn("source ~/agent-setup/agy-default.zsh", wrapper)
+        self.assertNotIn("source ~/ai-agents/", wrapper)
+
+    def test_upgrade_over_legacy_ai_agents_home_is_conflict_free_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            for agents_md in (
+                home / ".config" / "opencode" / "AGENTS.md",
+                home / ".codex" / "AGENTS.md",
+            ):
+                _write_text(
+                    agents_md,
+                    (
+                        "Personal note.\n\n"
+                        f"{setup_agents.BLOCK_BEGIN}\n"
+                        "Old ~/ai-agents/models.yaml rule\n"
+                        f"{setup_agents.BLOCK_END}\n"
+                    ),
+                )
+            _write_text(
+                home / ".config" / "opencode" / "agents" / "implementer-complex.md",
+                (
+                    f"---\n# {setup_agents.MANAGED_TAG} from implementer-complex.md + models.yaml\n"
+                    'permissions:\n  - { action: edit, resource: "*ai-agents/setup-agents.py", effect: deny }\n---\nOld\n'
+                ),
+            )
+            for skill_dir in (
+                home / ".agents" / "skills" / "skills-index",
+                home / ".claude" / "skills" / "skills-index",
+            ):
+                _write_text(skill_dir / "SKILL.md", "---\nname: skills-index\n---\nOld ~/ai-agents/\n")
+                _write_text(
+                    skill_dir / setup_agents.SKILL_MARKER_FILE,
+                    f'{{"managed_by": "{setup_agents.MANAGED_TAG}"}}\n',
+                )
+
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc_sync = setup_agents.main(["--home", str(home)])
+                rc_check = setup_agents.main(["--home", str(home), "--check"])
+            self.assertEqual(rc_sync, 0)
+            self.assertEqual(rc_check, 0)
+
+            for agents_md in (
+                home / ".config" / "opencode" / "AGENTS.md",
+                home / ".codex" / "AGENTS.md",
+            ):
+                text = agents_md.read_text(encoding="utf-8")
+                self.assertEqual(text.count(setup_agents.BLOCK_BEGIN), 1)
+                self.assertIn("Personal note.", text)
+                self.assertIn("~/agent-setup/models.yaml", text)
+                self.assertNotIn("~/ai-agents/models.yaml", text)
+
+            oc_impl = (home / ".config" / "opencode" / "agents" / "implementer-complex.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("*agent-setup/setup-agents.py", oc_impl)
+            self.assertNotIn("*ai-agents/", oc_impl)
+
+            for skill_md in (
+                home / ".agents" / "skills" / "skills-index" / "SKILL.md",
+                home / ".claude" / "skills" / "skills-index" / "SKILL.md",
+            ):
+                skill_text = skill_md.read_text(encoding="utf-8")
+                self.assertIn("~/agent-setup/setup-agents.py", skill_text)
+                self.assertNotIn("~/ai-agents/", skill_text)
+
+
 if __name__ == "__main__":
     unittest.main()
