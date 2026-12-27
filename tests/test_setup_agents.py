@@ -365,7 +365,7 @@ class PermissionAuditTests(unittest.TestCase):
         # Codex: edit:*->deny allowed, other rules dropped
         self.assertFalse(any(t == "codex" and a == "reader" and "edit" in d and "deny" in d for t, a, d in details))
         self.assertTrue(any(t == "codex" and a == "reader" and "shell" in d for t, a, d in details))
-        # Antigravity: scoped drop, shell ask->sandbox, absent shell->auto, single web deny, read-only search wire names, read/skill deny, non-shell ask
+        # Antigravity: scoped drop, shell ask->sandbox, absent shell->auto, single web deny, read/skill deny, non-shell ask
         self.assertTrue(any(t == "antigravity" and a == "worker" and "scoped rule" in d for t, a, d in details))
         self.assertTrue(any(t == "antigravity" and a == "worker" and "non-shell ask" in d and "edit: * -> ask" in d for t, a, d in details))
         self.assertTrue(any(t == "antigravity" and a == "asker" and '"sandbox"' in d for t, a, d in details))
@@ -373,7 +373,78 @@ class PermissionAuditTests(unittest.TestCase):
         self.assertTrue(any(t == "antigravity" and a == "implicit-shell" and "wildcard read" in d for t, a, d in details))
         self.assertTrue(any(t == "antigravity" and a == "implicit-shell" and "wildcard skill" in d for t, a, d in details))
         self.assertTrue(any(t == "antigravity" and a == "worker" and "search_web" in d for t, a, d in details))
-        self.assertTrue(any(t == "antigravity" and a == "reader" and "glob/grep/list_dir" in d for t, a, d in details))
+        self.assertFalse(any(t == "antigravity" and a == "reader" for t, a, _ in details))
+
+    def test_real_agent_sources_antigravity_zero_gaps_for_explorer_and_advisor(self) -> None:
+        agents = setup_agents.load_agents(REPO_ROOT / "agent-sources")
+        gaps = setup_agents.audit_permissions(agents, ["antigravity"])
+        self.assertFalse(any(g.agent in ("explorer", "advisor") for g in gaps))
+
+    def test_run_sync_antigravity_strict_permissions_allows_shell_denied_readers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            agent_dir = root / "agents"
+            rule_dir = root / "rules"
+            skill_dir = root / "skills"
+            models_path = _write_text(
+                root / "models.yaml",
+                (
+                    "agents:\n"
+                    "  antigravity:\n"
+                    "    explorer: google-ai/gemini-4-neon#medium\n"
+                    "    advisor: google-ai/gemini-4-neon#high\n"
+                ),
+            )
+            skills_cfg_path = _write_text(root / "skills.yaml", "default_enabled: false\n")
+            _write_text(
+                agent_dir / "explorer.md",
+                (
+                    "---\n"
+                    'description: "Explorer"\n'
+                    "mode: subagent\n"
+                    "permissions:\n"
+                    '  - { action: edit, resource: "*", effect: deny }\n'
+                    '  - { action: shell, resource: "*", effect: deny }\n'
+                    '  - { action: subagent, resource: "*", effect: deny }\n'
+                    "---\nBody\n"
+                ),
+            )
+            _write_text(
+                agent_dir / "advisor.md",
+                (
+                    "---\n"
+                    'description: "Advisor"\n'
+                    "mode: subagent\n"
+                    "permissions:\n"
+                    '  - { action: edit, resource: "*", effect: deny }\n'
+                    '  - { action: shell, resource: "*", effect: deny }\n'
+                    '  - { action: subagent, resource: "*", effect: deny }\n'
+                    '  - { action: webfetch, resource: "*", effect: deny }\n'
+                    '  - { action: websearch, resource: "*", effect: deny }\n'
+                    "---\nBody\n"
+                ),
+            )
+            rule_dir.mkdir()
+            skill_dir.mkdir()
+
+            stderr = io.StringIO()
+            with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+                 mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rule_dir), \
+                 mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skill_dir), \
+                 contextlib.redirect_stderr(stderr), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                rc = setup_agents.main(
+                    [
+                        "--home", str(home),
+                        "--targets", "antigravity",
+                        "--models", str(models_path),
+                        "--skills-config", str(skills_cfg_path),
+                        "--strict-permissions",
+                    ]
+                )
+            self.assertEqual(rc, 0, stderr.getvalue())
+            self.assertNotIn("[perm-gap]", stderr.getvalue())
 
     def test_wildcard_before_scoped_not_flagged_as_shadowing(self) -> None:
         P = setup_agents.Permission
@@ -745,6 +816,233 @@ class SkillsTests(unittest.TestCase):
                 setup_agents.run_skills_index(args)
 
 
+class AntigravityLocalDiscoveryTests(unittest.TestCase):
+    def _agent(self, name: str, mode: str, perms, body: str = "Body"):
+        return setup_agents.AgentSource(
+            name=name,
+            description="Test agent",
+            mode=mode,
+            permissions=tuple(perms),
+            body=body,
+            source_path=Path(f"{name}.md"),
+        )
+
+    def test_render_agy_agent_local_discovery_predicate_matrix(self) -> None:
+        P = setup_agents.Permission
+        primary_ask = self._agent("orchestrator", "primary", [P("shell", "*", "ask")])
+
+        # Primary with shell ask + subagent allowed + unsorted/duplicate/empty list
+        rendered = setup_agents.render_agy_agent(
+            primary_ask,
+            "google-ai/gemini-4-neon#high",
+            shell_denied_subagents=["explorer", "advisor", "explorer", ""],
+        )
+        self.assertIn("## Antigravity local discovery", rendered)
+        self.assertIn("`advisor`, `explorer`", rendered)
+        self.assertNotIn("## Antigravity local file access", rendered)
+        self.assertNotIn("rg -n", rendered)
+        self.assertIn(" -- ", rendered)
+        self.assertIn(".env*", rendered)
+        self.assertIn("--glob '!.env*'", rendered)
+        self.assertIn("--exclude='.env*'", rendered)
+
+        # Primary with empty or None shell_denied_subagents omits local discovery
+        for empty_arg in ([], None):
+            with self.subTest(shell_denied_subagents=empty_arg):
+                out = setup_agents.render_agy_agent(
+                    primary_ask,
+                    "google-ai/gemini-4-neon#high",
+                    shell_denied_subagents=empty_arg,
+                )
+                self.assertNotIn("## Antigravity local discovery", out)
+                self.assertNotIn("## Antigravity local file access", out)
+
+        # Primary with shell denied omits both notes
+        primary_no_shell = self._agent("orchestrator", "primary", [P("shell", "*", "deny")])
+        out_no_shell = setup_agents.render_agy_agent(
+            primary_no_shell,
+            "google-ai/gemini-4-neon#high",
+            shell_denied_subagents=["explorer"],
+        )
+        self.assertNotIn("## Antigravity local discovery", out_no_shell)
+        self.assertNotIn("## Antigravity local file access", out_no_shell)
+
+        # Primary with subagent denied omits local discovery
+        primary_no_sub = self._agent(
+            "orchestrator",
+            "primary",
+            [P("shell", "*", "ask"), P("subagent", "*", "deny")],
+        )
+        out_no_sub = setup_agents.render_agy_agent(
+            primary_no_sub,
+            "google-ai/gemini-4-neon#high",
+            shell_denied_subagents=["explorer"],
+        )
+        self.assertNotIn("## Antigravity local discovery", out_no_sub)
+        self.assertNotIn("## Antigravity local file access", out_no_sub)
+
+        # Shell-denied subagents (explorer-like, advisor-like, edit-allowed editor-no-shell)
+        sub_cases = [
+            self._agent(
+                "explorer",
+                "subagent",
+                [P("edit", "*", "deny"), P("shell", "*", "deny"), P("subagent", "*", "deny")],
+            ),
+            self._agent(
+                "advisor",
+                "subagent",
+                [
+                    P("edit", "*", "deny"),
+                    P("shell", "*", "deny"),
+                    P("subagent", "*", "deny"),
+                    P("webfetch", "*", "deny"),
+                    P("websearch", "*", "deny"),
+                ],
+            ),
+            self._agent(
+                "editor-no-shell",
+                "subagent",
+                [P("shell", "*", "deny"), P("subagent", "*", "deny")],
+            ),
+        ]
+        for sub in sub_cases:
+            with self.subTest(subagent=sub.name):
+                out_sub = setup_agents.render_agy_agent(
+                    sub,
+                    "google-ai/gemini-4-neon#medium",
+                    shell_denied_subagents=["explorer", "advisor"],
+                )
+                self.assertIn("## Antigravity local file access", out_sub)
+                self.assertNotIn("## Antigravity local discovery", out_sub)
+                self.assertIn('commandExecutionPolicy: "off"', out_sub)
+                self.assertNotIn("  - run_command", out_sub)
+                self.assertNotIn("  - manage_task", out_sub)
+                if sub.name == "editor-no-shell":
+                    self.assertIn("  - write_file", out_sub)
+                    self.assertIn("  - edit_file", out_sub)
+
+        # Shell-capable subagent omits both notes
+        impl = self._agent("implementer-complex", "subagent", [P("shell", "*", "ask")])
+        out_impl = setup_agents.render_agy_agent(
+            impl,
+            "google-ai/gemini-4-neon#high",
+            shell_denied_subagents=["explorer", "advisor"],
+        )
+        self.assertNotIn("## Antigravity local discovery", out_impl)
+        self.assertNotIn("## Antigravity local file access", out_impl)
+
+    def test_render_agy_agent_empty_and_whitespace_body_no_leading_blank_line(self) -> None:
+        P = setup_agents.Permission
+        for body in ("", "   \n"):
+            with self.subTest(body=body):
+                sub = self._agent("explorer", "subagent", [P("shell", "*", "deny")], body=body)
+                out_sub = setup_agents.render_agy_agent(sub, "google-ai/gemini-4-neon#medium")
+                self.assertNotIn("---\n\n", out_sub)
+                self.assertIn("---\n## Antigravity local file access\n", out_sub)
+
+                primary = self._agent("orchestrator", "primary", [P("shell", "*", "ask")], body=body)
+                out_primary = setup_agents.render_agy_agent(
+                    primary,
+                    "google-ai/gemini-4-neon#high",
+                    subagent_models=[("explorer", "gemini-4-neon-medium")],
+                    shell_denied_subagents=["explorer"],
+                )
+                self.assertNotIn("---\n\n", out_primary)
+                self.assertIn("---\n## Antigravity subagent models\n", out_primary)
+                self.assertIn("\n\n## Antigravity local discovery\n", out_primary)
+
+    def test_install_antigravity_wires_shell_denied_subagents(self) -> None:
+        P = setup_agents.Permission
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            models_cfg = {
+                "antigravity": {
+                    "orchestrator": "google-ai/gemini-4-neon#high",
+                    "explorer": "google-ai/gemini-4-neon#medium",
+                    "advisor": "google-ai/gemini-4-neon#high",
+                    "implementer-complex": "google-ai/gemini-4-neon#high",
+                }
+            }
+            agents = [
+                self._agent("orchestrator", "primary", [P("shell", "*", "ask")]),
+                self._agent("explorer", "subagent", [P("edit", "*", "deny"), P("shell", "*", "deny")]),
+                self._agent("advisor", "subagent", [P("edit", "*", "deny"), P("shell", "*", "deny")]),
+                self._agent("implementer-complex", "subagent", [P("shell", "*", "ask")]),
+            ]
+            inst = setup_agents.Installer()
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_agents.install_antigravity(
+                    home=home,
+                    agents=agents,
+                    rules=[],
+                    models_cfg=models_cfg,
+                    models_path=home / "models.yaml",
+                    installer=inst,
+                    do_agents=True,
+                    do_rules=False,
+                    prune=False,
+                    agy_model_mode="tier",
+                )
+            agents_dir = home / ".gemini" / "config" / "agents"
+            orch_text = (agents_dir / "orchestrator.md").read_text(encoding="utf-8")
+            models_pos = orch_text.find("## Antigravity subagent models")
+            disc_pos = orch_text.find("## Antigravity local discovery")
+            self.assertNotEqual(models_pos, -1)
+            self.assertNotEqual(disc_pos, -1)
+            self.assertLess(models_pos, disc_pos)
+            self.assertIn("`advisor`, `explorer`", orch_text)
+
+            for name in ("explorer", "advisor"):
+                sub_text = (agents_dir / f"{name}.md").read_text(encoding="utf-8")
+                self.assertIn("## Antigravity local file access", sub_text)
+                self.assertNotIn("run_command", sub_text)
+
+            impl_text = (agents_dir / "implementer-complex.md").read_text(encoding="utf-8")
+            self.assertNotIn("## Antigravity local discovery", impl_text)
+            self.assertNotIn("## Antigravity local file access", impl_text)
+
+            # With zero shell-denied subagents, orchestrator omits local discovery
+            home_none = home / "none"
+            inst_none = setup_agents.Installer()
+            agents_none = [
+                self._agent("orchestrator", "primary", [P("shell", "*", "ask")]),
+                self._agent("implementer-complex", "subagent", [P("shell", "*", "ask")]),
+            ]
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_agents.install_antigravity(
+                    home=home_none,
+                    agents=agents_none,
+                    rules=[],
+                    models_cfg=models_cfg,
+                    models_path=home_none / "models.yaml",
+                    installer=inst_none,
+                    do_agents=True,
+                    do_rules=False,
+                    prune=False,
+                    agy_model_mode="tier",
+                )
+            orch_none_text = (
+                home_none / ".gemini" / "config" / "agents" / "orchestrator.md"
+            ).read_text(encoding="utf-8")
+            self.assertNotIn("## Antigravity local discovery", orch_none_text)
+
+    def test_non_antigravity_renderers_omit_local_discovery_notes(self) -> None:
+        P = setup_agents.Permission
+        primary = self._agent("orchestrator", "primary", [P("shell", "*", "ask")])
+        sub = self._agent("explorer", "subagent", [P("edit", "*", "deny"), P("shell", "*", "deny")])
+        renderers = [
+            (setup_agents.render_opencode_agent, "anthropic/claude-sonnet-4#high"),
+            (setup_agents.render_claude_agent, "sonnet#high"),
+            (setup_agents.render_codex_agent, "openai/gpt-5#high"),
+        ]
+        for renderer, spec in renderers:
+            for agent in (primary, sub):
+                with self.subTest(renderer=renderer.__name__, agent=agent.name):
+                    out = renderer(agent, spec)
+                    self.assertNotIn("## Antigravity local discovery", out)
+                    self.assertNotIn("## Antigravity local file access", out)
+
+
 class CliSmokeTests(unittest.TestCase):
     def test_dry_run_sync_check_and_strict_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -802,6 +1100,14 @@ class CliSmokeTests(unittest.TestCase):
             self.assertTrue((home / ".claude" / "agents").is_dir())
             self.assertTrue((home / ".codex" / "agents").is_dir())
             self.assertTrue((home / ".gemini" / "config" / "agents").is_dir())
+            agy_agents_dir = home / ".gemini" / "config" / "agents"
+            orch_text = (agy_agents_dir / "orchestrator.md").read_text(encoding="utf-8")
+            self.assertIn("## Antigravity local discovery", orch_text)
+            self.assertIn("`advisor`, `explorer`", orch_text)
+            for reader_name in ("explorer", "advisor"):
+                reader_text = (agy_agents_dir / f"{reader_name}.md").read_text(encoding="utf-8")
+                self.assertIn("## Antigravity local file access", reader_text)
+                self.assertNotIn("  - run_command", reader_text)
             self.assertTrue((home / "agy-default.zsh").is_file())
             self.assertTrue((home / "skills_index.md").is_file())
 
