@@ -1,0 +1,15 @@
+# local
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+
+# generated & local-only root paths
+/models/
+/logs/
+/skills_index.md
+/agy-default.zsh
+/skills/*
+
+# keep
+!/skills/skills-index

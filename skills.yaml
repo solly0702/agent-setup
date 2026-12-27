@@ -1,0 +1,33 @@
+# Centralized skill enablement and per-agent bindings for setup-agents.py
+# Local skill catalog lives in ~/ai-agents/skills/* (zero prompt cost unless enabled here).
+
+default_enabled: false
+
+agents:
+  orchestrator:
+    - grilling
+    - pr
+    - find-skills
+  explorer: []
+  implementer-simple: []
+  implementer-complex:
+    - tdd
+    - surgical-patch
+    - safe-refactor
+    - writing-for-agents
+    - diagnosing-bugs
+  advisor:
+    - codebase-design
+
+skills:
+  skills-index:
+    enabled: true
+  claude-handoff:
+    enabled: true
+    targets: claude
+  git-guardrails-claude-code:
+    enabled: true
+    targets: claude
+  # Heavy/project-specific skills (uncomment only when needed globally):
+  # claude-api:
+  #   enabled: true

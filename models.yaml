@@ -1,0 +1,36 @@
+# Per-harness model assignments (single source of truth for setup-agents.py)
+# Format: [provider/]<model>[#<effort>]
+#   - opencode:    written verbatim as `model:`
+#   - claude:      split into `model:` and `effort:` (strips optional `anthropic/` prefix)
+#   - codex:       split into `model` and `model_reasoning_effort` (strips optional `openai/` prefix)
+#   - antigravity: mapped from canonical `google-ai/<model>#<effort>` into Antigravity's model format
+#                  (or pass through `pro`, `flash`, `flash_lite`, `inherit`, or `"Gemini ..."` verbatim)
+
+agents:
+  opencode:
+    orchestrator: google-ai/gemini-4-neon#high
+    explorer: local/llama-server
+    implementer-simple: local/llama-server
+    implementer-complex: google-ai/gemini-helium#high
+    advisor: google-ai/gemini-4-neon#xhigh
+
+  claude:
+    orchestrator: opus#high
+    explorer: haiku#medium
+    implementer-simple: haiku#medium
+    implementer-complex: sonnet#high
+    advisor: opus#xhigh
+
+  codex:
+    orchestrator: gpt-6-luna#high
+    explorer: gpt-5.6-luna#low
+    implementer-simple: gpt-5.6-luna#low
+    implementer-complex: gpt-5.6-luna#high
+    advisor: gpt-6-luna#xhigh
+
+  antigravity:
+    orchestrator: google-ai/gemini-4-neon#high
+    explorer: google-ai/gemini-helium#low
+    implementer-simple: google-ai/gemini-helium#low
+    implementer-complex: google-ai/gemini-helium#high
+    advisor: google-ai/gemini-4-neon#xhigh
