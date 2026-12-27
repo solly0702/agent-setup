@@ -8,6 +8,7 @@ agents:
     - grilling
     - pr
     - find-skills
+    - verify-and-stop
   explorer: []
   implementer-simple: []
   implementer-complex:
@@ -18,6 +19,7 @@ agents:
     - diagnosing-bugs
   advisor:
     - codebase-design
+    - migration
 
 skills:
   skills-index:
@@ -28,6 +30,12 @@ skills:
   git-guardrails-claude-code:
     enabled: true
     targets: claude
+  handoff:
+    enabled: true
+  retro:
+    enabled: true
+  humanizer:
+    enabled: true
   # Heavy/project-specific skills (uncomment only when needed globally):
   # claude-api:
   #   enabled: true
