@@ -139,10 +139,12 @@ auth/secrets/migration = Complex;
 advisor trigger >= Medium)`"}
 
   CLS -->|"Simple (1-2 files)"| EXM["`simple:/workspace: exemption
-Pre-read + 1-line user confirm`"]
+Pre-read + ref check (code/config)
++ 1-line user confirm`"]
   EXM --> IS["`implementer-simple
 (exact Replace/With + named tests)`"]
-  IS -->|"Hidden complexity / mismatch"| IC
+  IS -->|"`Hidden complexity / mismatch
+(escalated: or explorer)`"| IC
 
   CLS -->|"Medium"| EXP_M["`explorer
 (local discovery)`"]
@@ -191,7 +193,8 @@ advisor diff pass`"]
 | `implementer-complex` | Subagent | Medium/Complex tasks, escalations, multi-file edits, scoped test-fix loops | Stage-only edits; no commit/PR/protected files |
 
 Exemptions in [`rule-sources/agent-routing.md`](rule-sources/agent-routing.md) let the orchestrator bypass `explorer` when verified:
-- **`simple: <reason>`**: 1–2 files, exact scope, low risk, orchestrator pre-reads files, 1-line user confirmation, exact unique `Replace`/`With` blocks to `implementer-simple`.
+- **`simple: <reason>`**: 1–2 files, exact scope, low risk, orchestrator pre-reads files, runs one bounded read-only reference check for code/config edits (skipping docs, comments, or typos) to route wider coupling to `Medium` upfront, gets 1-line user confirmation, and passes exact unique `Replace`/`With` blocks to `implementer-simple`.
+- **`escalated: <reason>`**: promotion from `implementer-simple` to `implementer-complex` after hidden complexity or a bounded test failure surfaces, when the escalation packet (failure digest, surfaced files/symbols, working-tree state) plus orchestrator-verified reads already bound all affected files and callers (with updated user scope approval if new files are added).
 - **`workspace: <reason>`**: every file sits outside all Git repositories with exact scope; Git safeguards are skipped, verification still applies.
 - **`refresh: <repo path>`**: read-only reference refresh of one named repository where project rules define one; no edits or branch changes.
 
@@ -235,7 +238,7 @@ Budget caps prevent runaway loops:
 - **Cons:**
   - Requires more routing rules (`Simple`/`Medium`/`Complex`, exemptions, escalation triggers) to keep the orchestrator from misclassifying work.
   - Serializes even more under `local/*` model backends, where `## Local runtime concurrency` forces sequential execution of `explorer` and `implementer-simple`.
-  - Forces an extra hop when a `Simple` task reveals hidden complexity and must promote from `implementer-simple` to `implementer-complex`.
+  - Still adds a promotion hop when a `Simple` task uncovers unexpected coupling despite the pre-flight reference check, even though `escalated:` avoids an extra `explorer` pass when surfaced files are bounded.
   - Increases per-harness permission parity risk, requiring `--audit-permissions` or `--strict-permissions` to catch enforcement gaps.
 
 ### When Each Architecture Wins
@@ -270,7 +273,7 @@ Skills live under [`skills/`](skills/) and are governed by [`skills.yaml`](skill
 ### Governance
 
 Per [`AGENTS.md`](AGENTS.md):
-- **Protected tracked sources (user-applied patch only)**: `agent-sources/*`, `rule-sources/*`, `setup-agents.py`, `models.yaml`, and `skills/*`.
+- **Protected tracked sources (user-applied patch only)**: `agent-sources/*`, `rule-sources/*`, `setup-agents.py`, `models.yaml`, and `skills/*`. For proposed edits to these files, agents summarize the change and write a `git apply --check`-verified `/tmp/<topic>.patch` file for you to review and apply with `git apply`.
 - **Generated outputs (never hand-edited by agents)**: `skills_index.md`, `agy-default.zsh` (both gitignored at repo root), and installed directories under `$HOME` (`~/.config/opencode/`, `~/.claude/`, `~/.codex/`, `~/.gemini/config/`, `~/.agents/skills/`).
 - **Agent-editable config**: [`skills.yaml`](skills.yaml) for `/skills-index` updates.
 - **Secret denylist**: agents never read, print, or pass contents of `.env*`, `*.pem`, `*.key`, `*credentials*`, `*secret*`, or token/vault outputs.
