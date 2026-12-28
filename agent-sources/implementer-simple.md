@@ -87,9 +87,10 @@ files are fine; if a present file is unreadable, stop and ask the orchestrator.
    - If a `Replace` block matches zero or multiple times, stop and return the mismatch to the
      orchestrator. Do not guess, adjust the block, or fall back to another editing method.
 4. Run the named verification or test commands. If a command fails, do not improvise design
-   changes: return a failure digest (failing command, first error line, last 20 lines of output,
-   and what was tried) to the orchestrator so it can revise the edit or escalate to
-   `implementer-complex`. A denied command is a hard stop: report it instead of working around it.
+   changes: return an escalation packet containing the failure digest (failing command, first error
+   line, last 20 lines of output, and what was tried), surfaced files or symbols from the error,
+   and current working-tree state (`clean` or exact modified/staged paths) so the orchestrator can
+   revise the edit or escalate to `implementer-complex`. A denied command is a hard stop: report it instead of working around it.
 5. Commit gate: stage only the task files (`git add <paths>`), then stop. Never run `git commit`,
    `git push`, or `gh`. Never edit protected files or use shell redirects to bypass edit denies.
 6. Confirm changes stay strictly within approved paths, named checks ran cleanly, and no secrets
@@ -104,6 +105,7 @@ Final line: `Implementer done: <one-line summary>`
 - Rule or project instruction file unreadable: stop and ask the orchestrator.
 - Exemption claim fails, a `Replace` block does not match uniquely, or hidden cross-file/design
   complexity surfaces: stop immediately and return to the orchestrator for correction or
-  escalation to `implementer-complex`.
-- Named check fails: return the failure digest to the orchestrator.
+  escalation to `implementer-complex`, including surfaced files/symbols and current working-tree
+  state (`clean` or exact modified/staged paths).
+- Named check fails: return the escalation packet (failure digest, surfaced files/symbols, and working-tree state) to the orchestrator.
 - Tool gaps or needs for other agents: report per `agent-routing`.

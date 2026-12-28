@@ -61,8 +61,8 @@ Leaf worker: never spawn agents. Edit only the approved paths.
 
 ## input
 Approved task, scope, and acceptance conditions from the main orchestrator, plus a passing
-`explorer` review passed inline with its evidence version (required unless a valid `workspace:`
-or `refresh:` exemption marker applies per `agent-routing`).
+`explorer` review passed inline with its evidence version (required unless a valid `escalated:`,
+`workspace:`, or `refresh:` exemption marker applies per `agent-routing`).
 The `agent-routing`, `coding-standards`, and `communication-intent` rules in context apply, plus
 project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory
 up to `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask
@@ -75,8 +75,9 @@ the orchestrator.
    - When an inline `explorer` review is required, confirm `Review status` is `PASS`, its
      evidence version matches the current files, and it covers the files and facts needed. If
      missing, failing, stale, or incomplete, stop and ask the orchestrator to run `explorer`.
-   - When an exemption marker (`workspace:` or `refresh:`) is provided instead, verify every
-     claim against Exemptions in `agent-routing`; if a claim fails, stop and ask the orchestrator.
+   - When an exemption marker (`escalated:`, `workspace:`, or `refresh:`) is provided instead,
+     verify every claim against Exemptions in `agent-routing` (including working-tree state and
+     evidence version for `escalated:`); if a claim fails, stop and ask the orchestrator.
 3. For Git-repository changes, read project instruction files (otherwise infer build and test
    commands from README or build files) and follow Git safety in `agent-routing`. Run Git
    commands from the repository working directory.
