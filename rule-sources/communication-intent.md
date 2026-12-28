@@ -1,5 +1,5 @@
 ---
-agents: [orchestrator, implementer-complex, advisor]
+agents: [orchestrator]
 ---
 # Communicating Intent
 

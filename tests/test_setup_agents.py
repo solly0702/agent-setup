@@ -1113,10 +1113,10 @@ class CliSmokeTests(unittest.TestCase):
                 self.assertIn("## Antigravity local file access", reader_text)
                 self.assertNotIn("  - run_command", reader_text)
             self.assertNotIn("<!-- rule:", (agy_agents_dir / "explorer.md").read_text(encoding="utf-8"))
-            self.assertNotIn(
-                "<!-- rule:",
-                (agy_agents_dir / "implementer-simple.md").read_text(encoding="utf-8"),
-            )
+            impl_simple_text = (agy_agents_dir / "implementer-simple.md").read_text(encoding="utf-8")
+            self.assertIn("<!-- rule: git-and-exemptions -->", impl_simple_text)
+            for absent_rule in ("orchestrator-workflow", "agent-routing", "caveman", "i-have-adhd"):
+                self.assertNotIn(f"<!-- rule: {absent_rule} -->", impl_simple_text)
 
             opencode_orch = (home / ".config" / "opencode" / "agents" / "orchestrator.md").read_text(
                 encoding="utf-8"
@@ -1133,10 +1133,15 @@ class CliSmokeTests(unittest.TestCase):
             self.assertNotIn("<!-- rule:", claude_orch)
 
             agy_rules = sorted(p.name for p in (home / ".gemini" / "config" / "rules").glob("*.md"))
-            self.assertEqual(agy_rules, ["agent-routing.md", "evidence-based-pushback.md"])
+            self.assertEqual(agy_rules, ["shared-guardrails.md"])
             claude_rules = sorted(p.name for p in (home / ".claude" / "rules").glob("*.md"))
-            self.assertEqual(len(claude_rules), 7)
-            self.assertIn("orchestrator-workflow.md", claude_rules)
+            self.assertEqual(len(claude_rules), 9)
+            for expected_rule in (
+                "shared-guardrails.md",
+                "git-and-exemptions.md",
+                "orchestrator-workflow.md",
+            ):
+                self.assertIn(expected_rule, claude_rules)
 
             self.assertTrue((home / "agy-default.zsh").is_file())
             self.assertTrue((home / "skills_index.md").is_file())
@@ -2072,8 +2077,15 @@ class RenameRegressionTests(unittest.TestCase):
                 text = agents_md.read_text(encoding="utf-8")
                 self.assertEqual(text.count(setup_agents.BLOCK_BEGIN), 1)
                 self.assertIn("Personal note.", text)
-                self.assertIn("~/agent-setup/models.yaml", text)
                 self.assertNotIn("~/ai-agents/models.yaml", text)
+
+            codex_agents_md = (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("~/agent-setup/models.yaml", codex_agents_md)
+            oc_orch = (home / ".config" / "opencode" / "agents" / "orchestrator.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("~/agent-setup/models.yaml", oc_orch)
+            self.assertNotIn("~/ai-agents/models.yaml", oc_orch)
 
             oc_impl = (home / ".config" / "opencode" / "agents" / "implementer-complex.md").read_text(
                 encoding="utf-8"

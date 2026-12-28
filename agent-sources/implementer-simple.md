@@ -68,18 +68,18 @@ Expect handoffs with:
 - Exact `Replace` and `With` blocks
 - Named tests and files to stage
 
-The `agent-routing` rules in context apply, plus project instruction files (`AGENTS.md`,
+The `shared-guardrails` and `git-and-exemptions` rules in context apply, plus project instruction files (`AGENTS.md`,
 `CLAUDE.md`) in the repository and each ancestor directory up to `$HOME` where present. Absent
 files are fine; if a present file is unreadable, stop and ask the orchestrator.
 
 ## procedures
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
-   `agent-routing`: never read or print `.env*`, key, or credential files.
+   `shared-guardrails`: never read or print `.env*`, key, or credential files.
 2. Verify every claim in the exemption marker (`simple:` or `workspace:`) against Exemptions in
-   `agent-routing`. If any claim fails, or if the task requires multi-file design, exploration,
+   `git-and-exemptions`. If any claim fails, or if the task requires multi-file design, exploration,
    or architectural decisions, stop immediately and return to the orchestrator.
 3. Apply the exact search-and-replace edits:
-   - For Git-repository changes (`simple:`): follow Git safety in `agent-routing` and run Git
+   - For Git-repository changes (`simple:`): follow Git safety in `git-and-exemptions` and run Git
      commands from the repository directory.
    - For `workspace:` changes outside Git: confirm no `.git` exists in any ancestor directory.
    - Verify each `Replace` block matches uniquely in its target file, then apply the `With` block
@@ -87,9 +87,10 @@ files are fine; if a present file is unreadable, stop and ask the orchestrator.
    - If a `Replace` block matches zero or multiple times, stop and return the mismatch to the
      orchestrator. Do not guess, adjust the block, or fall back to another editing method.
 4. Run the named verification or test commands. If a command fails, do not improvise design
-   changes: return a failure digest (failing command, first error line, last 20 lines of output,
-   and what was tried) to the orchestrator so it can revise the edit or escalate to
-   `implementer-complex`. A denied command is a hard stop: report it instead of working around it.
+   changes: return an escalation packet containing the failure digest (failing command, first error
+   line, last 20 lines of output, and what was tried), surfaced files or symbols from the error,
+   and current working-tree state (`clean` or exact modified/staged paths) so the orchestrator can
+   revise the edit or escalate to `implementer-complex`. A denied command is a hard stop: report it instead of working around it.
 5. Commit gate: stage only the task files (`git add <paths>`), then stop. Never run `git commit`,
    `git push`, or `gh`. Never edit protected files or use shell redirects to bypass edit denies.
 6. Confirm changes stay strictly within approved paths, named checks ran cleanly, and no secrets
@@ -104,6 +105,7 @@ Final line: `Implementer done: <one-line summary>`
 - Rule or project instruction file unreadable: stop and ask the orchestrator.
 - Exemption claim fails, a `Replace` block does not match uniquely, or hidden cross-file/design
   complexity surfaces: stop immediately and return to the orchestrator for correction or
-  escalation to `implementer-complex`.
-- Named check fails: return the failure digest to the orchestrator.
-- Tool gaps or needs for other agents: report per `agent-routing`.
+  escalation to `implementer-complex`, including surfaced files/symbols and current working-tree
+  state (`clean` or exact modified/staged paths).
+- Named check fails: return the escalation packet (failure digest, surfaced files/symbols, and working-tree state) to the orchestrator.
+- Tool gaps or needs for other agents: report per `shared-guardrails`.
