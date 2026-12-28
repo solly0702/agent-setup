@@ -96,7 +96,7 @@ No file edits`"]
   subgraph readonly["Read-Only Spokes"]
     E["`explorer
 Local discovery + consented web
-Inline evidence report
+Hybrid Evidence Manifest (inline)
 No edit, shell, or subagent`"]
     A["`advisor
 Evidence-only review (no web)
@@ -108,10 +108,11 @@ No edit, shell, or subagent`"]
   subgraph exec["Execution Spokes (Stage-Only)"]
     IS["`implementer-simple
 Simple tier (1-2 files)
-Exact unique Replace/With + named tests
+Anchored Edit Specs (or strict
+Replace/With on local/*) + tests
 No commit/PR/protected files`"]
     IC["`implementer-complex
-Medium/Complex + escalations
+Medium/Complex + scoped:/escalated:
 Multi-file edits + scoped test-fix
 No commit/PR/protected files`"]
   end
@@ -142,19 +143,21 @@ advisor trigger >= Medium)`"}
 Pre-read + ref check (code/config)
 + 1-line user confirm`"]
   EXM --> IS["`implementer-simple
-(exact Replace/With + named tests)`"]
+(Anchored Edit Specs, or strict
+Replace/With on local/*, + tests)`"]
   IS -->|"`Hidden complexity / mismatch
 (escalated: or explorer)`"| IC
 
-  CLS -->|"Medium"| EXP_M["`explorer
-(local discovery)`"]
+  CLS -->|"Medium (<=5 files, scoped:)"| PLAN_M["User plan approval"]
+  CLS -->|"Medium (open-ended)"| EXP_M["`explorer
+(Hybrid Evidence Manifest)`"]
   EXP_M --> ADV_M["Optional single advisor pass"]
-  ADV_M --> PLAN_M["User plan approval"]
+  ADV_M --> PLAN_M
   PLAN_M --> IC["`implementer-complex
 (multi-file edits + test-fix loop)`"]
 
   CLS -->|"Complex"| EXP_C["`explorer
-(local discovery)`"]
+(Hybrid Evidence Manifest)`"]
   EXP_C --> ADV_P["`Parallel advisor passes
 (architecture + feasibility)`"]
   ADV_P --> ADV_X{"`Conditions, NO-GO,
@@ -187,15 +190,16 @@ advisor diff pass`"]
 | Agent | Mode | Scope | Write / Shell Access |
 | --- | --- | --- | --- |
 | `orchestrator` | Primary | Plan, classify, route, validate, run approved git commit/push/PR | No file edits; shell `ask` with destructive denies |
-| `explorer` | Subagent | Local code discovery and consented public-web lookups | Read-only (no edits, shell, or spawning) |
+| `explorer` | Subagent | Local code discovery and consented public-web lookups; returns inline Hybrid Evidence Manifest | Read-only (no edits, shell, or spawning) |
 | `advisor` | Subagent | Evidence-based `architecture`, `feasibility`, `diff`, and fresh `adversary` passes | Read-only, no web (no edits, shell, or spawning) |
-| `implementer-simple` | Subagent | Simple tier (1–2 files), exact unique `Replace`/`With` blocks, named tests | Stage-only edits; no commit/PR/protected files |
-| `implementer-complex` | Subagent | Medium/Complex tasks, escalations, multi-file edits, scoped test-fix loops | Stage-only edits; no commit/PR/protected files |
+| `implementer-simple` | Subagent | Simple tier (1–2 files), Anchored Edit Specs (or strict `Replace`/`With` on `local/*`), named tests | Stage-only edits; no commit/PR/protected files |
+| `implementer-complex` | Subagent | Medium/Complex tasks, `scoped:`/`escalated:` paths, multi-file edits, scoped test-fix loops | Stage-only edits; no commit/PR/protected files |
 
 Exemptions in [`rule-sources/git-and-exemptions.md`](rule-sources/git-and-exemptions.md) let the orchestrator bypass `explorer` when verified:
-- **`simple: <reason>`**: 1–2 files, exact scope, low risk, orchestrator pre-reads files, runs one bounded read-only reference check for code/config edits (skipping docs, comments, or typos) to route wider coupling to `Medium` upfront, gets 1-line user confirmation, and passes exact unique `Replace`/`With` blocks to `implementer-simple`.
-- **`escalated: <reason>`**: promotion from `implementer-simple` to `implementer-complex` after hidden complexity or a bounded test failure surfaces, when the escalation packet (failure digest, surfaced files/symbols, working-tree state) plus orchestrator-verified reads already bound all affected files and callers (with updated user scope approval if new files are added).
-- **`workspace: <reason>`**: every file sits outside all Git repositories with exact scope; Git safeguards are skipped, verification still applies.
+- **`simple: <reason>`**: 1–2 files, exact scope, low risk, orchestrator pre-reads files, runs one bounded read-only reference check for code/config edits (skipping docs, comments, or typos) to route wider coupling to `Medium` upfront, gets 1-line user confirmation, and passes Anchored Edit Specs (or exact unique `Replace`/`With` blocks when `## Local strict search-and-replace` is injected or ambiguity warrants it) to `implementer-simple`.
+- **`scoped: <reason>`**: bounded `Medium`-tier fast-path directly to `implementer-complex` when all 5 guardrails hold: exact named list (<=5 files in 1–2 modules) verified by bounded read-only ref check, zero advisor/`Complex` triggers and zero web lookups, orchestrator-stamped `HEAD` + tree status, user plan approval before the first Git write, and stop-before-edit claim verification by `implementer-complex`.
+- **`escalated: <reason>`**: promotion from `implementer-simple` to `implementer-complex` after hidden complexity or a bounded test failure surfaces, when the escalation packet (compact redacted failure digest, surfaced files/symbols, working-tree state) plus orchestrator-verified reads already bound all affected files and callers (with updated user scope approval if new files are added).
+- **`workspace: <reason>`**: every file sits outside all Git repositories with exact scope; simple edits use Anchored Edit Specs (or strict `Replace`/`With` blocks when `## Local strict search-and-replace` is injected or ambiguity warrants it); Git safeguards are skipped, verification still applies.
 - **`refresh: <repo path>`**: read-only reference refresh of one named repository where project rules define one; no edits or branch changes.
 
 Budget caps prevent runaway loops:
@@ -223,8 +227,8 @@ Budget caps prevent runaway loops:
   - Routes cheap lookups and 1–2 file edits off the top-tier reasoning model.
   - Adds independent evidence-only review (`advisor`) and separate plan vs. commit/PR approvals on risky changes.
 - **Cons:**
-  - Adds handoff latency and inline serialization tax: every discovery finding, exact `Replace`/`With` block, and failure digest must pass through the orchestrator.
-  - Exact unique `Replace`/`With` matching creates friction on tiny edits that a single agent could apply in one turn.
+  - Keeps bounded hub-and-spoke handoff latency and coordination overhead: Hybrid Evidence Manifests, Anchored Edit Specs, and compact failure digests avoid full source re-serialization, but summaries, version stamps, approval gates, and escalations still route through `orchestrator`.
+  - When `implementer-simple` runs on a `local/*` backend, `## Local strict search-and-replace` still requires exact unique `Replace`/`With` blocks, adding friction on small edits that a single agent could apply in one turn.
   - Early `partial`/`blocked` stops and budget caps trade uninterrupted momentum for predictable failure handling.
   - Compiling prompts, rules, and permissions across four harnesses requires ongoing maintenance via [`setup-agents.py`](setup-agents.py).
 
@@ -258,8 +262,9 @@ All per-harness model assignments live in [`models.yaml`](models.yaml) using `[p
 - **`implementer-complex`**: strong coding model at `high` effort for multi-file edits and scoped test-fix loops.
 - **`advisor`**: highest-tier reasoning model at `xhigh` effort for architecture, feasibility, adversary, and post-code diff passes.
 
-Two harness-specific behaviors are injected automatically by [`setup-agents.py`](setup-agents.py):
+Three harness-specific behaviors are injected automatically by [`setup-agents.py`](setup-agents.py):
 - **`local/*` concurrency guard**: whenever any subagent in a harness uses provider `local`, the compiler injects a `## Local runtime concurrency` section into that harness's primary agent requiring sequential execution instead of parallel local calls.
+- **`local/*` strict search-and-replace guard**: whenever `implementer-simple` in a harness uses provider `local`, the compiler injects a `## Local strict search-and-replace` section into both that harness's primary agent (`orchestrator`) and `implementer-simple`, requiring exact unique `Replace`/`With` blocks instead of Anchored Edit Specs (and disallowing pre-edit anchor retries on `implementer-simple`).
 - **Antigravity `--agy-model-mode`**: defaults to `tier`. Because frontmatter `model:` on Antigravity subagents only accepts coarse tiers (`pro`/`flash`) and overrides `invoke_subagent`'s `Model:` argument, `tier` mode omits `model:` on subagents and emits a `## Antigravity subagent models` table inside `orchestrator` so each spawn selects the configured model and effort variant. Use `display` or `raw` only when you want rendered model strings written into subagent frontmatter.
 
 ### Skill Management

@@ -37,10 +37,15 @@ files are fine; if a present file is unreadable, stop and ask the orchestrator.
    - No secrets, credentials, or PII appear.
    If a check fails, run one targeted follow-up search and recheck; otherwise set `Review status`
    to `FAIL` and list the blockers.
-6. Write a concise Markdown report inline (you have no edit tool) with these exact sections:
-   `Question`, `Sources searched`, `Findings (cited)`, `Conflicts resolved`, `Gaps and uncertainty`,
-   `Review status` (`PASS` or `FAIL`). Quote only the lines that carry evidence so the report stays
-   compact.
+6. Write a compact inline **Hybrid Evidence Manifest** in Markdown (you have no edit tool) with
+   these exact sections: `Question`, `Sources searched`, `Findings (cited)`, `Conflicts resolved`,
+   `Gaps and uncertainty`, `Review status` (`PASS` or `FAIL`). Format findings so downstream agents
+   inspect local code directly without bulky re-serialization:
+   - For spans longer than ~8 lines: pointer-only (`path:Lstart-Lend` + symbol + 1-line
+     role/constraint); omit large code dumps.
+   - For decisive contracts or invariants: 1–3 line verbatim quotes.
+   - For consented public-web lookups: inline summary + URL (downstream agents deny web access).
+   - Do not attempt to stamp `commit/tree` version metadata (`orchestrator` owns version stamping).
 
 ## output
 The full report inside one fenced block, then the final line:

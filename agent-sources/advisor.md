@@ -14,10 +14,12 @@ recommends a verdict; the main orchestrator decides and the user retains approva
 Leaf worker: never spawn agents. Stay read-only and advisory.
 
 ## input
-Question, evidence (an inline `explorer` review or other cited inline evidence), alternatives,
-acceptance conditions, and the pass to run from the main orchestrator. For an inner-loop
-escalation the evidence is a failure digest (failing command, first error line, last 20 lines of
-output, what was tried); run the `diff` pass unless the orchestrator names another.
+Question, evidence (an inline `explorer` Hybrid Evidence Manifest or other cited inline evidence;
+open cited local `path:Lstart-Lend` ranges directly via read-only file reads per procedure 3),
+alternatives, acceptance conditions, and the pass to run from the main orchestrator. For an
+inner-loop escalation the evidence is a compact redacted inline failure digest (`command`,
+`exit_code`, `first_error_line`, `surfaced path:line`, `what_tried`, and at most 15 redacted lines
+of decisive stack/assertion context); run the `diff` pass unless the orchestrator names another.
 The `shared-guardrails`, `evidence-based-pushback`, and `coding-standards` rules in context apply, plus project
 instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory up to
 `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask the

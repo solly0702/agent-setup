@@ -61,8 +61,9 @@ Leaf worker: never spawn agents. Edit only the approved paths.
 
 ## input
 Approved task, scope, and acceptance conditions from the main orchestrator, plus a passing
-`explorer` review passed inline with its evidence version (required unless a valid `escalated:`,
-`workspace:`, or `refresh:` exemption marker applies per `git-and-exemptions`).
+`explorer` Hybrid Evidence Manifest passed inline with its orchestrator-stamped evidence version
+(required unless a valid `scoped:`, `escalated:`, `workspace:`, or `refresh:` exemption marker
+applies per `git-and-exemptions`).
 The `shared-guardrails`, `git-and-exemptions`, and `coding-standards` rules in context apply, plus
 project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory
 up to `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask
@@ -72,12 +73,17 @@ the orchestrator.
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
    `shared-guardrails`: never read or print `.env*`, key, or credential files.
 2. Validate context before editing:
-   - When an inline `explorer` review is required, confirm `Review status` is `PASS`, its
-     evidence version matches the current files, and it covers the files and facts needed. If
-     missing, failing, stale, or incomplete, stop and ask the orchestrator to run `explorer`.
-   - When an exemption marker (`escalated:`, `workspace:`, or `refresh:`) is provided instead,
-     verify every claim against Exemptions in `git-and-exemptions` (including working-tree state and
-     evidence version for `escalated:`); if a claim fails, stop and ask the orchestrator.
+   - When an inline `explorer` Hybrid Evidence Manifest is required, confirm `Review status` is
+     `PASS`, its evidence version matches the current files, and it covers the files and facts
+     needed; open cited local `path:Lstart-Lend` ranges directly via read-only reads before editing.
+     If missing, failing, stale, or incomplete, stop and ask the orchestrator to run `explorer`.
+   - When an exemption marker (`scoped:`, `escalated:`, `workspace:`, or `refresh:`) is provided
+     instead, verify every claim against Exemptions in `git-and-exemptions` before editing
+     (including working-tree state and evidence version for `escalated:`). For `scoped:`, verify
+     <=5 named files in 1–2 modules, bounded callers, zero advisor/`Complex` triggers, and the
+     evidence version before editing; if unlisted callers, >5 files, or advisor/`Complex` triggers
+     appear, stop before editing and return to `orchestrator` for `explorer` + re-approval. If any
+     exemption claim fails, stop and ask the orchestrator.
 3. For Git-repository changes, read project instruction files (otherwise infer build and test
    commands from README or build files) and follow Git safety in `git-and-exemptions`. Run Git
    commands from the repository working directory.
@@ -89,9 +95,10 @@ the orchestrator.
    test commands. Loop on in-scope failures with at most 2 repair-and-retest cycles per distinct
    failing check (`command` plus first error line) across the whole task; the counter does not reset
    when the agent or session changes. Stop earlier if the same failure repeats without a
-   materially different strategy. When stopping on failure, return a failure digest: failing
-   command, first error line, last 20 lines of output, and what you tried. A denied command is a
-   hard stop: report or reroute without trying to bypass it.
+   materially different strategy. When stopping on failure, return a compact redacted inline
+   failure digest (save no report file): `command`, `exit_code`, `first_error_line`,
+   `surfaced path:line`, `what_tried`, and at most 15 redacted lines of decisive stack/assertion
+   context. A denied command is a hard stop: report or reroute without trying to bypass it.
 6. Commit gate: after writing and verifying files, stage only the files belonging to this task,
    then stop. Never run `git commit`, `git push`, or `gh`. Never edit protected files (including
    Git internals and harness definitions) or use shell redirects to bypass edit denies; report
@@ -113,5 +120,5 @@ Final line: `Implementer done: <one-line summary>`
 - Scope change, consequential ambiguity, risky decision, or required approval: escalate to the
   orchestrator.
 - Tool gaps or needs for other agents: report per `shared-guardrails`.
-- Failing check at the 2-cycle cap (per distinct failing check across the whole task) or repeated identical failure: return the failure
-  digest to the orchestrator.
+- Failing check at the 2-cycle cap (per distinct failing check across the whole task) or repeated
+  identical failure: return the compact redacted inline failure digest to the orchestrator.
