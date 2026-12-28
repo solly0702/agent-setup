@@ -1130,6 +1130,28 @@ class CliSmokeTests(unittest.TestCase):
             self.assertIn("\n## Local runtime concurrency\n", opencode_orch)
             self.assertNotIn("\n## Local runtime concurrency\n", claude_orch)
             self.assertNotIn("\n## Local runtime concurrency\n", codex_orch)
+            self.assertIn("\n## Local strict search-and-replace\n", opencode_orch)
+            self.assertNotIn("\n## Local strict search-and-replace\n", claude_orch)
+            self.assertNotIn("\n## Local strict search-and-replace\n", codex_orch)
+            self.assertNotIn("\n## Local strict search-and-replace\n", orch_text)
+            opencode_simple = (home / ".config" / "opencode" / "agents" / "implementer-simple.md").read_text(
+                encoding="utf-8"
+            )
+            claude_simple = (home / ".claude" / "agents" / "implementer-simple.md").read_text(
+                encoding="utf-8"
+            )
+            codex_simple = (home / ".codex" / "agents" / "implementer-simple.toml").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("\n## Local strict search-and-replace\n", opencode_simple)
+            self.assertNotIn("\n## Local strict search-and-replace\n", claude_simple)
+            self.assertNotIn("\n## Local strict search-and-replace\n", codex_simple)
+            self.assertNotIn("\n## Local strict search-and-replace\n", impl_simple_text)
+            for non_strict in ("explorer", "advisor", "implementer-complex"):
+                text = (home / ".config" / "opencode" / "agents" / f"{non_strict}.md").read_text(
+                    encoding="utf-8"
+                )
+                self.assertNotIn("\n## Local strict search-and-replace\n", text)
             self.assertNotIn("<!-- rule:", claude_orch)
 
             agy_rules = sorted(p.name for p in (home / ".gemini" / "config" / "rules").glob("*.md"))
@@ -1577,6 +1599,77 @@ class LocalConcurrencyAndAgyModeTests(unittest.TestCase):
         )
         self.assertIn("`advisor`, `explorer`", agy_out)
         self.assertIn("`local-a`, `local-b`", agy_out)
+
+    def test_local_implementer_simple_injects_strict_search_and_replace(self) -> None:
+        P = setup_agents.Permission
+        agents = [
+            self._agent("orchestrator", "primary", [P("shell", "*", "ask")]),
+            self._agent("explorer", "subagent", [P("shell", "*", "deny")]),
+            self._agent("advisor", "subagent", [P("shell", "*", "deny")]),
+            self._agent("implementer-simple", "subagent", [P("shell", "*", "ask")]),
+            self._agent("implementer-complex", "subagent", [P("shell", "*", "ask")]),
+        ]
+        local_simple_models = {
+            h: {
+                "orchestrator": "anthropic/claude-sonnet-4#high",
+                "explorer": "anthropic/claude-sonnet-4#low",
+                "advisor": "anthropic/claude-sonnet-4#xhigh",
+                "implementer-simple": "local/llama-server",
+                "implementer-complex": "anthropic/claude-sonnet-4#high",
+            }
+            for h in setup_agents.ALL_TARGETS
+        }
+        local_explorer_only_models = {
+            h: {
+                "orchestrator": "anthropic/claude-sonnet-4#high",
+                "explorer": "local/llama-server",
+                "advisor": "anthropic/claude-sonnet-4#xhigh",
+                "implementer-simple": "anthropic/claude-sonnet-4#low",
+                "implementer-complex": "anthropic/claude-sonnet-4#high",
+            }
+            for h in setup_agents.ALL_TARGETS
+        }
+        models_path = self.root / "models.yaml"
+        install_specs = [
+            ("opencode", setup_agents.install_opencode, Path(".config/opencode/agents"), ".md"),
+            ("claude", setup_agents.install_claude, Path(".claude/agents"), ".md"),
+            ("codex", setup_agents.install_codex, Path(".codex/agents"), ".toml"),
+            ("antigravity", setup_agents.install_antigravity, Path(".gemini/config/agents"), ".md"),
+        ]
+        for harness, fn, agents_dir, ext in install_specs:
+            with self.subTest(harness=harness, case="local_implementer_simple"):
+                home = self.root / f"strict-{harness}"
+                inst = setup_agents.Installer()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fn(
+                        home=home, agents=agents, rules=[], models_cfg=local_simple_models,
+                        models_path=models_path, installer=inst,
+                        do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                    )
+                orch = (home / agents_dir / f"orchestrator{ext}").read_text(encoding="utf-8")
+                simple = (home / agents_dir / f"implementer-simple{ext}").read_text(encoding="utf-8")
+                self.assertIn("\n## Local runtime concurrency\n", orch)
+                self.assertIn("\n## Local strict search-and-replace\n", orch)
+                self.assertIn("`simple:` and `workspace:` handoffs", orch)
+                self.assertIn("\n## Local strict search-and-replace\n", simple)
+                self.assertIn("without guessing or retrying", simple)
+                for other in ("explorer", "advisor", "implementer-complex"):
+                    other_text = (home / agents_dir / f"{other}{ext}").read_text(encoding="utf-8")
+                    self.assertNotIn("\n## Local strict search-and-replace\n", other_text)
+            with self.subTest(harness=harness, case="local_explorer_only"):
+                home = self.root / f"exp-only-{harness}"
+                inst = setup_agents.Installer()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fn(
+                        home=home, agents=agents, rules=[], models_cfg=local_explorer_only_models,
+                        models_path=models_path, installer=inst,
+                        do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                    )
+                orch = (home / agents_dir / f"orchestrator{ext}").read_text(encoding="utf-8")
+                simple = (home / agents_dir / f"implementer-simple{ext}").read_text(encoding="utf-8")
+                self.assertIn("\n## Local runtime concurrency\n", orch)
+                self.assertNotIn("\n## Local strict search-and-replace\n", orch)
+                self.assertNotIn("\n## Local strict search-and-replace\n", simple)
 
     def test_install_antigravity_model_modes(self) -> None:
         agents = [

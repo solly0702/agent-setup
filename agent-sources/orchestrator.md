@@ -63,14 +63,23 @@ files are fine; if a present file is unreadable, stop and ask the user.
 5. Route implementation per `orchestrator-workflow` and `agent-routing`: for code or config edits
    candidate for `simple`, run one bounded read-only reference check first (skip for pure docs,
    comments, or typos) and classify as `medium` upfront if callers or tests span more than two
-   files or non-obvious dependencies. Route `simple` to `implementer-simple` with exact `Replace` /
-   `With` blocks per the Simple/workspace handoff format, and `medium`/`complex` to
-   `implementer-complex`. Pass approved scope, checkable acceptance conditions, and either a
-   passing `explorer` review inline with its evidence version or a valid exemption marker
-   (`simple:`, `escalated:`, `workspace:`, `refresh:`).
-6. Independently validate diffs and test outputs, and triage implementer failure digests per the
-   Inner loop in `orchestrator-workflow` (cheapest handler first; escalate `implementer-simple` capability
-   limits by promoting the tier to `medium` and routing to `implementer-complex` via `escalated:` when surfaced files are bounded, or via targeted `explorer` otherwise).
+   files or non-obvious dependencies. Route `simple` (and simple `workspace:`) to
+   `implementer-simple` with Anchored Edit Specs (`File` with commit/hash, `path:Lstart-Lend` +
+   symbol anchor, exact behavioral delta—no design discretion) per the Simple/workspace handoff
+   format, or exact uniquely matching `Replace` / `With` blocks whenever
+   `## Local strict search-and-replace` is injected or syntax/ambiguity warrants it. Route `medium`
+   directly to `implementer-complex` via `scoped:` when all 5 guardrails in `git-and-exemptions`
+   hold (stamping `HEAD` + tree status and getting user plan approval before the first Git write),
+   or after a passing `explorer` Hybrid Evidence Manifest otherwise; route `complex` to
+   `implementer-complex`. Pass approved scope, checkable acceptance conditions, and either the
+   passing inline Hybrid Evidence Manifest (with orchestrator-stamped `HEAD` + tree status) or a
+   valid exemption marker (`simple:`, `scoped:`, `escalated:`, `workspace:`, `refresh:`).
+6. Independently validate diffs and test outputs, and triage compact redacted inline failure digests
+   (`command`, `exit_code`, `first_error_line`, `surfaced path:line`, `what_tried`, <=15 redacted
+   stack/assertion lines) per the Inner loop in `orchestrator-workflow` (cheapest handler first;
+   escalate `implementer-simple` capability limits by promoting the tier to `medium` and routing to
+   `implementer-complex` via `escalated:` when surfaced files are bounded, or via targeted
+   `explorer` otherwise).
 7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `agent-routing` (stricter project instruction
    files override the default).
 

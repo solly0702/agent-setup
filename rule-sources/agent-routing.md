@@ -7,8 +7,8 @@ Route work by agent name, not by model or runtime. Each agent's backing model an
 | Agent | Role and routing scope |
 |---|---|
 | `orchestrator` | Main session (not a spawn target). Plans, routes, reads files, runs bounded read-only checks, validates results, and runs user-approved Git commits, pushes, and PR commands; never edits files. |
-| `explorer` | Read-only discovery (no shell, no edits). Returns a reviewed evidence report inline. |
-| `implementer-simple` | Simple-tier execution: applies exact search-and-replace edits, runs named tests, and stages task files; no design decisions. |
+| `explorer` | Read-only discovery (no shell, no edits). Returns a compact reviewed Hybrid Evidence Manifest inline (pointers for large spans, short verbatim quotes for decisive contracts, inline summaries + URLs for web findings). |
+| `implementer-simple` | Simple-tier execution: applies Anchored Edit Specs (or exact uniquely matching `Replace` / `With` blocks when `## Local strict search-and-replace` is injected), runs named tests, and stages task files; no design decisions. |
 | `implementer-complex` | Medium/Complex execution and escalations from `implementer-simple`: edits files, runs write-capable commands (builds, tests, installs), runs scoped fix loops, and stages task files. |
 | `advisor` | Judges from supplied evidence only; returns `GO`, `GO WITH CONDITIONS`, `NO-GO`, or `Advisor needs evidence:`. |
 
@@ -25,7 +25,7 @@ Route work by agent name, not by model or runtime. Each agent's backing model an
 - **Source verification:** For consequential decisions, the orchestrator inspects the underlying source itself rather than relying only on a summary or verdict.
 - **Reuse:** continue an agent session within the same task and scope; start a fresh one when scope substantially changes. Use one implementer per repository per task; independent repositories may proceed in parallel for `implementer-complex` and cloud-backed `implementer-simple`, subject to any harness-specific `## Local runtime concurrency` constraint. Batch related lookups and pass existing evidence, known paths, and acceptance conditions along.
 - **Failure:** if a subagent fails to start or its backing runtime is unavailable or times out, stop and ask the user how to proceed (for example, start or fix the configured backing runtime, or escalate to another named agent such as `implementer-complex`). Never silently substitute another agent or model.
-- **Simple/workspace handoff format:** Pass `Exemption`, `File` (with commit or hash), exact `Replace` / `With` blocks (must match uniquely), `Tests`, and `Stage`.
+- **Simple/workspace handoff format:** Pass `Exemption`, `File` (with commit or hash), Anchored Edit Specs (`path:Lstart-Lend` + symbol anchor + exact behavioral delta) — or exact uniquely matching `Replace` / `With` blocks when `## Local strict search-and-replace` is injected or syntax/ambiguity warrants it — `Tests`, and `Stage`.
 - **Protected-file patches:** when a proposed change touches protected tracked files that only the user may edit, never paste a long inline diff or heredoc block into chat. Summarize the changes concisely, write a unified diff verified with `git apply --check` to a temporary file outside the repository (e.g., `/tmp/<topic>.patch`), and give the user the file path to review along with the one-line `git apply` command.
 
 When evaluating routing or model changes, compare similar tasks by calls, billed usage, elapsed time, and failed checks or rework. Do not invent savings or automatically create a metrics log.

@@ -1819,6 +1819,11 @@ def _partition_rules_for_harness(
     return global_rules, per_agent_rules
 
 
+def _is_local_model_spec(model_spec: str) -> bool:
+    provider, _model_id, _effort = split_model_spec(model_spec)
+    return (provider or "").lower() == "local"
+
+
 def _collect_local_subagents(
     agents: Sequence[AgentSource],
     models_cfg: Dict[str, Dict[str, str]],
@@ -1830,8 +1835,7 @@ def _collect_local_subagents(
         if sub.mode == "primary":
             continue
         spec = resolve_model_spec(models_cfg, harness, sub.name, models_path)
-        provider, _model_id, _effort = split_model_spec(spec)
-        if (provider or "").lower() == "local":
+        if _is_local_model_spec(spec):
             names.append(sub.name)
     return sorted(set(names))
 
@@ -1849,6 +1853,27 @@ def _format_local_concurrency_section(local_subagents: Sequence[str]) -> Optiona
         "themselves or with each other, even across independent repositories.\n"
         "- Keep their prompts concise, file-scoped, and in plain grammatical English rather than "
         "telegraphic phrasing."
+    )
+
+
+def _format_local_strict_edit_section(for_primary: bool) -> str:
+    if for_primary:
+        return (
+            "## Local strict search-and-replace\n"
+            "On this harness, `implementer-simple` is backed by a local (`local/*`) model. "
+            "This overrides the default Anchored Edit Spec mode in `agent-routing`, "
+            "`orchestrator-workflow`, and `git-and-exemptions`:\n"
+            "- `simple:` and `workspace:` handoffs to `implementer-simple` MUST use exact, "
+            "uniquely matching `Replace` / `With` blocks instead of Anchored Edit Specs."
+        )
+    return (
+        "## Local strict search-and-replace\n"
+        "On this harness, `implementer-simple` is backed by a local (`local/*`) model. "
+        "This overrides the default Anchored Edit Spec mode and pre-edit anchor retry:\n"
+        "- You MUST require exact, uniquely matching `Replace` / `With` blocks from the "
+        "orchestrator instead of Anchored Edit Specs.\n"
+        "- If a `Replace` block matches zero or multiple times, stop and return the mismatch "
+        "immediately without guessing or retrying."
     )
 
 
@@ -1974,6 +1999,10 @@ def render_opencode_agent(
         sec = _format_local_concurrency_section(local_subagents)
         if sec:
             harness_sections.append(sec)
+        if "implementer-simple" in local_subagents:
+            harness_sections.append(_format_local_strict_edit_section(for_primary=True))
+    elif agent.mode != "primary" and agent.name == "implementer-simple" and _is_local_model_spec(model_spec):
+        harness_sections.append(_format_local_strict_edit_section(for_primary=False))
     body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
     return "\n".join(lines) + "\n" + (body + "\n" if body else "")
 
@@ -2049,6 +2078,10 @@ def render_claude_agent(
         sec = _format_local_concurrency_section(local_subagents)
         if sec:
             harness_sections.append(sec)
+        if "implementer-simple" in local_subagents:
+            harness_sections.append(_format_local_strict_edit_section(for_primary=True))
+    elif agent.mode != "primary" and agent.name == "implementer-simple" and _is_local_model_spec(model_spec):
+        harness_sections.append(_format_local_strict_edit_section(for_primary=False))
     body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
     return "\n".join(lines) + "\n" + (body + "\n" if body else "")
 
@@ -2087,6 +2120,10 @@ def render_codex_agent(
         sec = _format_local_concurrency_section(local_subagents)
         if sec:
             harness_sections.append(sec)
+        if "implementer-simple" in local_subagents:
+            harness_sections.append(_format_local_strict_edit_section(for_primary=True))
+    elif agent.mode != "primary" and agent.name == "implementer-simple" and _is_local_model_spec(model_spec):
+        harness_sections.append(_format_local_strict_edit_section(for_primary=False))
     body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
     lines = [
         f"# {MANAGED_TAG} from {agent.source_path.name} + models.yaml",
@@ -2241,6 +2278,10 @@ def render_agy_agent(
         sec = _format_local_concurrency_section(local_subagents)
         if sec:
             harness_sections.append(sec)
+        if "implementer-simple" in local_subagents:
+            harness_sections.append(_format_local_strict_edit_section(for_primary=True))
+    elif not is_primary and agent.name == "implementer-simple" and _is_local_model_spec(model_spec):
+        harness_sections.append(_format_local_strict_edit_section(for_primary=False))
     body = _compose_agent_body(agent.body, harness_sections=harness_sections, scoped_rules=scoped_rules)
     return "\n".join(lines) + "\n" + (body + "\n" if body else "")
 
