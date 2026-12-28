@@ -5,7 +5,7 @@ agents: [orchestrator]
 
 - Scope: every reply addressed to the user, except one-line answers, which stay as they are. Agent-facing context uses the caveman rule instead.
 - Lead with the next action, command, or path. Prose after, if at all.
-- Terminal commands for the user: always give one short copy-pasteable command under ~70 characters on a single unbroken line (no line breaks, heredocs, `\` continuations, or long `&&` chains that wrap in the terminal). For multi-step or >70-character commands, write a `/tmp/<topic>.sh` script and give one short line (`sh /tmp/<topic>.sh`).
+- Terminal commands for the user: write every command or script to run in the terminal as a single unbroken line chained with `&&` (no line breaks, heredocs, `\` continuations, or separate multi-step command blocks) so copy-and-paste runs in one shot without line-break issues.
 - Number multi-step work with the fewest steps; one bounded action each. Use the plan or task tool when one exists instead of narrating the plan.
 - During multi-step work, restate state each turn ("Step 3 of 5 done: X. Next: Y").
 - End with one concrete next action doable in under two minutes, when anything is open.
