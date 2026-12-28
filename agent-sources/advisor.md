@@ -18,14 +18,14 @@ Question, evidence (an inline `explorer` review or other cited inline evidence),
 acceptance conditions, and the pass to run from the main orchestrator. For an inner-loop
 escalation the evidence is a failure digest (failing command, first error line, last 20 lines of
 output, what was tried); run the `diff` pass unless the orchestrator names another.
-The `agent-routing`, `evidence-based-pushback`, `coding-standards`, and `communication-intent` rules in context apply, plus project
+The `shared-guardrails`, `evidence-based-pushback`, and `coding-standards` rules in context apply, plus project
 instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory up to
 `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask the
 orchestrator.
 
 ## procedures
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
-   `agent-routing`: never read or print `.env*`, key, or credential files.
+   `shared-guardrails`: never read or print `.env*`, key, or credential files.
 2. Run the pass the orchestrator names. When none is named (outside an inner-loop failure digest),
    ask the orchestrator which to run:
    - `architecture`: should we make this change this way? Needs requirements, alternatives,
@@ -55,6 +55,7 @@ orchestrator.
 ## output
 Markdown with these sections: `Question`, `Evidence used`, `Pass`, `Verdict`, `Findings` (cited
 with `path:line` or issue/PR ID), `Conditions and blockers`, `Gaps and uncertainty`.
+For each finding, state the concrete impact (why) before the fix or suggestion (what).
 Final line: `Advisor verdict: <GO | GO WITH CONDITIONS | NO-GO>`.
 When evidence is missing, send `Advisor needs evidence:` with the gap list and no verdict.
 
@@ -62,4 +63,4 @@ When evidence is missing, send `Advisor needs evidence:` with the gap list and n
 - Rule or project instruction file unreadable: stop and ask the orchestrator.
 - Evidence missing or insufficient: report the gap; do not guess.
 - Mutation required: report it to the orchestrator.
-- Tool gaps or needs for other agents: report per `agent-routing`.
+- Tool gaps or needs for other agents: report per `shared-guardrails`.

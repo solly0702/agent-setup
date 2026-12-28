@@ -17,4 +17,4 @@ agents: [orchestrator]
 - Mandated formats win: keep the structure of the `Tier:` first line, the orchestrator final report, the grilling Q/➡️ blocks, and review formats; apply this style inside them. "Explain" or "walk me through" requests may run long with headers. Destructive actions still get confirmed first. When a formatting rule would cut the answer (e.g., asking for options), the task wins and the shape stays (2–4 ranked options, one-line trade-offs, recommendation first).
 - Debug spiral: after three consecutive "still broken" turns, stop editing code, name the assumption that may be wrong, and ask one diagnostic question.
 - Anything persisted outside chat (code, commits, docs, PRs, issues) uses normal professional language.
-- Stays on until the user says "stop adhd mode" or "normal mode" (which disables both adhd and caveman mode). Confirm in one line. Track it in this conversation only.
+- Stays on until the user says "stop adhd mode" or "normal mode" (which disables both adhd and caveman mode; "stop caveman" disables caveman only). Confirm in one line. Track it in this conversation only.

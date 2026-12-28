@@ -68,18 +68,18 @@ Expect handoffs with:
 - Exact `Replace` and `With` blocks
 - Named tests and files to stage
 
-The `agent-routing` rules in context apply, plus project instruction files (`AGENTS.md`,
+The `shared-guardrails` and `git-and-exemptions` rules in context apply, plus project instruction files (`AGENTS.md`,
 `CLAUDE.md`) in the repository and each ancestor directory up to `$HOME` where present. Absent
 files are fine; if a present file is unreadable, stop and ask the orchestrator.
 
 ## procedures
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
-   `agent-routing`: never read or print `.env*`, key, or credential files.
+   `shared-guardrails`: never read or print `.env*`, key, or credential files.
 2. Verify every claim in the exemption marker (`simple:` or `workspace:`) against Exemptions in
-   `agent-routing`. If any claim fails, or if the task requires multi-file design, exploration,
+   `git-and-exemptions`. If any claim fails, or if the task requires multi-file design, exploration,
    or architectural decisions, stop immediately and return to the orchestrator.
 3. Apply the exact search-and-replace edits:
-   - For Git-repository changes (`simple:`): follow Git safety in `agent-routing` and run Git
+   - For Git-repository changes (`simple:`): follow Git safety in `git-and-exemptions` and run Git
      commands from the repository directory.
    - For `workspace:` changes outside Git: confirm no `.git` exists in any ancestor directory.
    - Verify each `Replace` block matches uniquely in its target file, then apply the `With` block
@@ -108,4 +108,4 @@ Final line: `Implementer done: <one-line summary>`
   escalation to `implementer-complex`, including surfaced files/symbols and current working-tree
   state (`clean` or exact modified/staged paths).
 - Named check fails: return the escalation packet (failure digest, surfaced files/symbols, and working-tree state) to the orchestrator.
-- Tool gaps or needs for other agents: report per `agent-routing`.
+- Tool gaps or needs for other agents: report per `shared-guardrails`.

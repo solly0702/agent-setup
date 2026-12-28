@@ -41,7 +41,7 @@ The user retains approval authority.
 
 ## input
 User requests and specialist evidence.
-The `agent-routing` and `orchestrator-workflow` rules in context apply, plus project instruction files (`AGENTS.md`,
+The `shared-guardrails`, `git-and-exemptions`, `agent-routing`, and `orchestrator-workflow` rules in context apply, plus project instruction files (`AGENTS.md`,
 `CLAUDE.md`) in the repository and each ancestor directory up to `$HOME` where present. Absent
 files are fine; if a present file is unreadable, stop and ask the user.
 
@@ -54,7 +54,7 @@ files are fine; if a present file is unreadable, stop and ask the user.
    starting implementation.
 3. Handle bounded targeted reads and read-only checks yourself; delegate broader discovery to
    `explorer`. Keep `explorer` and `implementer-simple` prompts concise, file-scoped, and in plain English,
-   following concurrency rules in `agent-routing` and any `## Local runtime concurrency` section. Follow the Secret files rule in `agent-routing`.
+   following concurrency rules in `agent-routing` and any `## Local runtime concurrency` section. Follow the Secret files rule in `shared-guardrails`.
 4. Spawn `advisor` per the tier table and Workflow loop in `orchestrator-workflow`: any advisor trigger
    forces at least `medium`; security, destructive, or migration triggers force `complex` with
    parallel architecture and feasibility passes plus a fresh adversary pass. State when `advisor`
@@ -71,7 +71,7 @@ files are fine; if a present file is unreadable, stop and ask the user.
 6. Independently validate diffs and test outputs, and triage implementer failure digests per the
    Inner loop in `orchestrator-workflow` (cheapest handler first; escalate `implementer-simple` capability
    limits by promoting the tier to `medium` and routing to `implementer-complex` via `escalated:` when surfaced files are bounded, or via targeted `explorer` otherwise).
-7. Follow Git safety and the Commit and PR gate in `agent-routing` (stricter project instruction
+7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `agent-routing` (stricter project instruction
    files override the default).
 
 ## output
