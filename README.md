@@ -192,7 +192,7 @@ advisor diff pass`"]
 | `implementer-simple` | Subagent | Simple tier (1–2 files), exact unique `Replace`/`With` blocks, named tests | Stage-only edits; no commit/PR/protected files |
 | `implementer-complex` | Subagent | Medium/Complex tasks, escalations, multi-file edits, scoped test-fix loops | Stage-only edits; no commit/PR/protected files |
 
-Exemptions in [`rule-sources/agent-routing.md`](rule-sources/agent-routing.md) let the orchestrator bypass `explorer` when verified:
+Exemptions in [`rule-sources/git-and-exemptions.md`](rule-sources/git-and-exemptions.md) let the orchestrator bypass `explorer` when verified:
 - **`simple: <reason>`**: 1–2 files, exact scope, low risk, orchestrator pre-reads files, runs one bounded read-only reference check for code/config edits (skipping docs, comments, or typos) to route wider coupling to `Medium` upfront, gets 1-line user confirmation, and passes exact unique `Replace`/`With` blocks to `implementer-simple`.
 - **`escalated: <reason>`**: promotion from `implementer-simple` to `implementer-complex` after hidden complexity or a bounded test failure surfaces, when the escalation packet (failure digest, surfaced files/symbols, working-tree state) plus orchestrator-verified reads already bound all affected files and callers (with updated user scope approval if new files are added).
 - **`workspace: <reason>`**: every file sits outside all Git repositories with exact scope; Git safeguards are skipped, verification still applies.
