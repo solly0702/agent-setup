@@ -1,0 +1,288 @@
+# agent-setup
+
+Single-source compiler ([`setup-agents.py`](setup-agents.py), Python 3.9.9 stdlib-only) that renders shared agent definitions, rules, skills, and model assignments into OpenCode, Claude Code, Codex CLI, and Antigravity CLI configs.
+
+## Overview & Quick Start
+
+`agent-setup` keeps role prompts, routing rules, skill bindings, and model tiers in one repository rather than duplicating them across four tools. Compiling writes managed agent, rule, and skill files atomically while preserving personal content outside managed `AGENTS.md` blocks and leaving global harness settings (`opencode.json`, `config.toml`, `settings.json`) untouched.
+
+| Command | Purpose |
+| --- | --- |
+| `./setup-agents.py` | Compile and install into all four harnesses under `$HOME`. |
+| `./setup-agents.py --dry-run` | Preview planned writes without touching disk. |
+| `./setup-agents.py --check` | Read-only drift audit; exits `0` when in sync, `2` on drift, missing, stale, or colliding files. |
+| `./setup-agents.py --diff` | Read-only drift audit with unified diffs; exits `2` on drift. |
+| `./setup-agents.py --targets opencode,claude` | Limit output to selected targets (`opencode`, `claude`, `codex`, `antigravity` or alias `agy`). |
+| `./setup-agents.py --prune` | Remove previously managed agents, rules, or skills no longer present in sources. |
+| `./setup-agents.py --prune-unmanaged` | Also remove unmanaged extras in target directories for a 1-to-1 mirror (implies `--prune`; keeps dot-entries in skill dirs). |
+| `./setup-agents.py --watch` | Watch sources and re-sync automatically on changes. |
+| `./setup-agents.py --audit-permissions` | Print cross-harness permission enforcement gaps to `stderr`. |
+| `./setup-agents.py --strict-permissions` | Fail closed (exit `1`) before writing if cross-harness permission gaps exist. |
+| `./setup-agents.py --skills-index` | Regenerate `skills_index.md` only and exit. |
+| `./setup-agents.py --home /tmp/test-home` | Redirect all writes into an isolated directory without touching `$HOME`. |
+
+Combine `--home /tmp/test-home` with `--dry-run` or `--check` when testing changes. Additional flags include `--force` (overwrite colliding unmanaged files), `--no-agents`, `--no-rules`, `--no-skills`, `--models`, `--skills-config`, `--skills-index-file`, and `--agy-model-mode`.
+
+## Current Architecture
+
+### Compiler & Multi-Harness Pipeline
+
+Inputs live in [`agent-sources/`](agent-sources/), [`rule-sources/`](rule-sources/), [`skills/`](skills/), [`models.yaml`](models.yaml), and [`skills.yaml`](skills.yaml). [`setup-agents.py`](setup-agents.py) validates inputs upfront (including Antigravity's 24,000-byte rule limit), scopes rules per harness (`agent-routing` and `orchestrator-workflow` first, then alphabetical; primary-agent scoping for OpenCode and Antigravity), and swaps files atomically via sibling temp files and `os.replace`.
+
+```mermaid
+flowchart LR
+  subgraph sources["Tracked Sources"]
+    S1["agent-sources/*.md"]
+    S2["rule-sources/*.md"]
+    S3["models.yaml"]
+    S4["skills.yaml"]
+    S5["skills/**/SKILL.md"]
+  end
+
+  subgraph compiler["Compiler"]
+    C["`setup-agents.py
+(preflight validation,
+rule scoping, atomic writes)`"]
+  end
+
+  subgraph outputs["Installed Harness Configs (under --home)"]
+    O1["`OpenCode
+~/.config/opencode/agents/
+~/.config/opencode/AGENTS.md`"]
+    O2["`Claude Code
+~/.claude/agents/
+~/.claude/rules/ & skills/`"]
+    O3["`Codex CLI
+~/.codex/agents/ (TOML)
+~/.codex/AGENTS.md`"]
+    O4["`Antigravity CLI
+~/.gemini/config/agents/
+~/.gemini/config/rules/`"]
+    O5["`Shared Skills
+~/.agents/skills/`"]
+  end
+
+  subgraph generated["Generated Artifacts (repo root when --home is $HOME)"]
+    G1["`skills_index.md
+agy-default.zsh`"]
+  end
+
+  S1 --> C
+  S2 --> C
+  S3 --> C
+  S4 --> C
+  S5 --> C
+  C --> O1
+  C --> O2
+  C --> O3
+  C --> O4
+  C --> O5
+  C --> G1
+```
+
+Global settings files (`opencode.json`, `config.toml`, `settings.json`) are intentionally outside this pipeline. OpenCode and Codex `AGENTS.md` files are updated only inside a managed comment block.
+
+### 5-Agent Hub-and-Spoke Topology & Permission Boundaries
+
+Built-in harness agents (`general`, `explore`, `build`, `plan`) are banned. Only `orchestrator` spawns subagents; spokes cannot message each other or spawn nested agents.
+
+```mermaid
+flowchart TD
+  U["User"] <--> O["`orchestrator (Primary Hub)
+Plans, routes, validates,
+user-approved git commit/PR
+No file edits`"]
+
+  subgraph readonly["Read-Only Spokes"]
+    E["`explorer
+Local discovery + consented web
+Inline evidence report
+No edit, shell, or subagent`"]
+    A["`advisor
+Evidence-only review (no web)
+4 passes: architecture, feasibility,
+adversary, diff
+No edit, shell, or subagent`"]
+  end
+
+  subgraph exec["Execution Spokes (Stage-Only)"]
+    IS["`implementer-simple
+Simple tier (1-2 files)
+Exact unique Replace/With + named tests
+No commit/PR/protected files`"]
+    IC["`implementer-complex
+Medium/Complex + escalations
+Multi-file edits + scoped test-fix
+No commit/PR/protected files`"]
+  end
+
+  O <--> E
+  O <--> A
+  O <--> IS
+  O <--> IC
+```
+
+Key enforcement boundaries:
+- **`orchestrator`**: `edit: *` denied; shell runs with `ask`, denying destructive git/rm commands, `--no-verify`, `git config --list`, and raw `git remote` URLs.
+- **`explorer` & `advisor`**: both deny `edit`, `shell`, and `subagent`. `advisor` also denies `webfetch` and `websearch`, returning only `GO`, `GO WITH CONDITIONS`, `NO-GO`, or `Advisor needs evidence:`.
+- **`implementer-simple` & `implementer-complex`**: both deny `subagent`, `webfetch`, `websearch`, edits to `.git`, git config, protected `agent-setup` sources/generated outputs, and installed harness directories, plus shell commit/push/`gh`/destructive git commands and `rm -rf`.
+
+### Tiered Workflow, Outer/Inner Loops & Escalation
+
+Every request is classified as `Simple`, `Medium`, or `Complex` before execution. Classification only moves up mid-task: any advisor trigger forces at least `Medium`, and auth, authz, tokens, credentials, secrets, permissions, destructive actions, or data/schema migrations force `Complex` regardless of file count (see [`rule-sources/orchestrator-workflow.md`](rule-sources/orchestrator-workflow.md)).
+
+```mermaid
+flowchart TD
+  REQ["User Request"] --> CLS{"`orchestrator classifies tier
+(up-only escalation;
+auth/secrets/migration = Complex;
+advisor trigger >= Medium)`"}
+
+  CLS -->|"Simple (1-2 files)"| EXM["`simple:/workspace: exemption
+Pre-read + 1-line user confirm`"]
+  EXM --> IS["`implementer-simple
+(exact Replace/With + named tests)`"]
+  IS -->|"Hidden complexity / mismatch"| IC
+
+  CLS -->|"Medium"| EXP_M["`explorer
+(local discovery)`"]
+  EXP_M --> ADV_M["Optional single advisor pass"]
+  ADV_M --> PLAN_M["User plan approval"]
+  PLAN_M --> IC["`implementer-complex
+(multi-file edits + test-fix loop)`"]
+
+  CLS -->|"Complex"| EXP_C["`explorer
+(local discovery)`"]
+  EXP_C --> ADV_P["`Parallel advisor passes
+(architecture + feasibility)`"]
+  ADV_P --> ADV_X{"`Conditions, NO-GO,
+evidence gap, or high-risk?`"}
+  ADV_X -->|"Yes"| ADV_ADV["`Fresh advisor adversary pass
+(max 1 outer-loop gap re-run)`"]
+  ADV_X -->|"No"| PLAN_C["User plan approval"]
+  ADV_ADV -->|"Resolved"| PLAN_C
+  ADV_ADV -->|"Still blocked"| STOP["Stop and report to user"]
+  PLAN_C --> IC
+  IC --> INNER{"Check failed?"}
+  INNER -->|"`Yes (<= 2 retries per
+distinct failure)`"| IC
+  INNER -->|"Cap hit / repeated error"| DIG["`Failure digest -> orchestrator triage
+(<= 3 post-implement dispatches;
+Complex diff pass excluded)`"]
+  DIG --> IC
+  DIG -->|"Unresolved"| STOP
+  INNER -->|"Pass (Complex)"| ADV_D["`Mandatory post-code
+advisor diff pass`"]
+  INNER -->|"Pass (Medium)"| VAL["orchestrator independent validation"]
+
+  IS -->|"Simple done"| VAL
+  ADV_D --> VAL
+  VAL --> GATE["Separate Commit / PR approval gate"]
+```
+
+### Agent Roles, Exemptions & Budget Caps
+
+| Agent | Mode | Scope | Write / Shell Access |
+| --- | --- | --- | --- |
+| `orchestrator` | Primary | Plan, classify, route, validate, run approved git commit/push/PR | No file edits; shell `ask` with destructive denies |
+| `explorer` | Subagent | Local code discovery and consented public-web lookups | Read-only (no edits, shell, or spawning) |
+| `advisor` | Subagent | Evidence-based `architecture`, `feasibility`, `diff`, and fresh `adversary` passes | Read-only, no web (no edits, shell, or spawning) |
+| `implementer-simple` | Subagent | Simple tier (1–2 files), exact unique `Replace`/`With` blocks, named tests | Stage-only edits; no commit/PR/protected files |
+| `implementer-complex` | Subagent | Medium/Complex tasks, escalations, multi-file edits, scoped test-fix loops | Stage-only edits; no commit/PR/protected files |
+
+Exemptions in [`rule-sources/agent-routing.md`](rule-sources/agent-routing.md) let the orchestrator bypass `explorer` when verified:
+- **`simple: <reason>`**: 1–2 files, exact scope, low risk, orchestrator pre-reads files, 1-line user confirmation, exact unique `Replace`/`With` blocks to `implementer-simple`.
+- **`workspace: <reason>`**: every file sits outside all Git repositories with exact scope; Git safeguards are skipped, verification still applies.
+- **`refresh: <repo path>`**: read-only reference refresh of one named repository where project rules define one; no edits or branch changes.
+
+Budget caps prevent runaway loops:
+- **Post-implement dispatch cap**: at most 3 further dispatches after the first implement (spawns and resumes both count). On `Complex` tasks, the single mandatory post-code `advisor` diff review is excluded from this cap.
+- **Per-check retry cap**: at most 2 repair-and-retest cycles per distinct failing check (`command` plus first error line) across the entire task, stopping early if the identical failure repeats without a materially different strategy.
+- **Outer-loop gap cap**: on `NO-GO` or `Advisor needs evidence:`, at most 1 targeted `explorer` lookup plus 1 `advisor` re-run before escalating to the user.
+
+## Architecture Trade-offs: 5-Agent Hub-and-Spoke vs. Alternatives
+
+| Dimension | Single Agent | Orchestrator + Executor (2-Agent) | Current 5-Agent Hub-and-Spoke |
+| --- | --- | --- | --- |
+| **Blast radius & permissions** | High: one agent reads, edits, runs shell, and commits. | Medium: planner avoids edits, executor still handles discovery, edits, and tests. | Low: read-only spokes, stage-only implementers, edit-less hub, explicit commit/PR gate. |
+| **Context hygiene** | Low: search dumps, logs, and diffs crowd one window. | Medium: planning is separated, executor accumulates search + edit + test noise. | High: `explorer` returns bounded inline evidence; `advisor` reads evidence only; fresh `adversary` avoids anchoring. |
+| **Model cost efficiency** | Poor for mixed work: top model handles grep and boilerplate edits. | Moderate: planner on high tier, executor carries both trivial and hard edits on one tier. | High on cloud tiers: low/`local/*` for discovery and trivial edits, strong coder for complex work, `xhigh` only for review passes. |
+| **Latency & coordination overhead** | Lowest: zero handoffs or serialization. | Low–medium: one handoff per edit cycle. | Highest: inline evidence serialization, approval gates, and sequential runs when `local/*` models are configured. |
+| **Independent review** | None: same context grades its own plan and diff. | Partial: planner can inspect diffs, still shares task framing with plan creation. | Strongest: isolated `advisor` passes and fresh-session `adversary` review check evidence without sunk-cost bias. |
+| **Setup & maintenance burden** | Minimal: one prompt file per tool. | Low: two roles, simple routing rules. | High: 5 prompts, routing/workflow rules, cross-harness permission compilation, drift audits. |
+| **Best-fit workload** | Solo spikes, throwaway scripts, fast interactive prototyping. | Small-to-medium repos where speed matters more than hard separation. | Multi-harness workflows, sensitive/high-risk changes, repositories needing repeatable safety gates. |
+
+### vs. Single Agent
+
+- **Pros:**
+  - Enforces least-privilege denies instead of relying on prompt discipline alone (no accidental commit, push, protected-file edit, or destructive git command during exploration or debugging).
+  - Keeps primary context cleaner by pushing raw discovery and failed test-loop noise into subagents.
+  - Routes cheap lookups and 1–2 file edits off the top-tier reasoning model.
+  - Adds independent evidence-only review (`advisor`) and separate plan vs. commit/PR approvals on risky changes.
+- **Cons:**
+  - Adds handoff latency and inline serialization tax: every discovery finding, exact `Replace`/`With` block, and failure digest must pass through the orchestrator.
+  - Exact unique `Replace`/`With` matching creates friction on tiny edits that a single agent could apply in one turn.
+  - Early `partial`/`blocked` stops and budget caps trade uninterrupted momentum for predictable failure handling.
+  - Compiling prompts, rules, and permissions across four harnesses requires ongoing maintenance via [`setup-agents.py`](setup-agents.py).
+
+### vs. Orchestrator + Executor (2-Agent)
+
+- **Pros:**
+  - Separates read-only discovery (`explorer`) from file mutation (`implementer-*`), eliminating accidental edits during investigation.
+  - Splits trivial edits (`implementer-simple`) from multi-file/debugging work (`implementer-complex`) so simple tasks do not pay for heavy coding models or broad discretion.
+  - Inserts an independent `advisor` with no web access, no edits, and a fresh-session `adversary` pass instead of asking the planner to critique its own design.
+  - Bounds recovery loops explicitly with failure digests, up-only tier promotion, and a fixed dispatch budget.
+- **Cons:**
+  - Requires more routing rules (`Simple`/`Medium`/`Complex`, exemptions, escalation triggers) to keep the orchestrator from misclassifying work.
+  - Serializes even more under `local/*` model backends, where `## Local runtime concurrency` forces sequential execution of `explorer` and `implementer-simple`.
+  - Forces an extra hop when a `Simple` task reveals hidden complexity and must promote from `implementer-simple` to `implementer-complex`.
+  - Increases per-harness permission parity risk, requiring `--audit-permissions` or `--strict-permissions` to catch enforcement gaps.
+
+### When Each Architecture Wins
+
+- **Single Agent** wins for exploratory prototyping, throwaway scripts, and one-off edits where speed beats safety boundaries.
+- **Orchestrator + Executor** wins for small trusted repositories with uniform task complexity and low tolerance for routing overhead.
+- **5-Agent Hub-and-Spoke** wins when you run multiple harnesses, touch auth/secrets/migrations/shared infrastructure, want tiered model spend (including local backends), and value bounded retries plus independent review over raw turn speed.
+
+## Configuration, Governance & Verification
+
+### Model Tiering
+
+All per-harness model assignments live in [`models.yaml`](models.yaml) using `[provider/]<model>[#<effort>]`. Consult that file directly for current model IDs rather than duplicating them here. Role-to-tier intent stays consistent across harnesses:
+
+- **`orchestrator`**: high-tier reasoning model at `high` effort for planning, classification, and validation.
+- **`explorer` & `implementer-simple`**: fast low-tier cloud model or `local/*` backend for bounded discovery and exact 1–2 file edits.
+- **`implementer-complex`**: strong coding model at `high` effort for multi-file edits and scoped test-fix loops.
+- **`advisor`**: highest-tier reasoning model at `xhigh` effort for architecture, feasibility, adversary, and post-code diff passes.
+
+Two harness-specific behaviors are injected automatically by [`setup-agents.py`](setup-agents.py):
+- **`local/*` concurrency guard**: whenever any subagent in a harness uses provider `local`, the compiler injects a `## Local runtime concurrency` section into that harness's primary agent requiring sequential execution instead of parallel local calls.
+- **Antigravity `--agy-model-mode`**: defaults to `tier`. Because frontmatter `model:` on Antigravity subagents only accepts coarse tiers (`pro`/`flash`) and overrides `invoke_subagent`'s `Model:` argument, `tier` mode omits `model:` on subagents and emits a `## Antigravity subagent models` table inside `orchestrator` so each spawn selects the configured model and effort variant. Use `display` or `raw` only when you want rendered model strings written into subagent frontmatter.
+
+### Skill Management
+
+Skills live under [`skills/`](skills/) and are governed by [`skills.yaml`](skills.yaml). Because `default_enabled: false`, unused catalog skills add zero prompt cost.
+
+- **Per-agent bindings (`agents:`)**: currently binds planning/review skills to `orchestrator`, coding/debugging skills to `implementer-complex`, and design/migration skills to `advisor`, while leaving `explorer` and `implementer-simple` empty.
+- **Buckets & tracking**: target-scoped skills such as `targets: claude` install into `~/.claude/skills/`; shared skills install into `~/.agents/skills/`. Managed directories carry a `.managed-by-ai-agents` SHA-256 marker and update via atomic swap.
+- **Updating skills**: invoke `/skills-index` (defined in [`skills/skills-index/SKILL.md`](skills/skills-index/SKILL.md)), which runs `./setup-agents.py --skills-index`, reviews `skills_index.md` and `skills.yaml` with you, previews `./setup-agents.py --prune --dry-run`, and applies changes only after confirmation.
+
+### Governance
+
+Per [`AGENTS.md`](AGENTS.md):
+- **Protected tracked sources (user-applied patch only)**: `agent-sources/*`, `rule-sources/*`, `setup-agents.py`, `models.yaml`, and `skills/*`.
+- **Generated outputs (never hand-edited by agents)**: `skills_index.md`, `agy-default.zsh` (both gitignored at repo root), and installed directories under `$HOME` (`~/.config/opencode/`, `~/.claude/`, `~/.codex/`, `~/.gemini/config/`, `~/.agents/skills/`).
+- **Agent-editable config**: [`skills.yaml`](skills.yaml) for `/skills-index` updates.
+- **Secret denylist**: agents never read, print, or pass contents of `.env*`, `*.pem`, `*.key`, `*credentials*`, `*secret*`, or token/vault outputs.
+
+### Verification
+
+Always pass `--home <tmpdir>` when agents run `./setup-agents.py` so live `$HOME`, `skills_index.md`, and `agy-default.zsh` remain untouched. Run these checks in order after changes:
+
+```sh
+python3 -m unittest discover -s tests -v
+./setup-agents.py --home /tmp/test-home
+./setup-agents.py --home /tmp/test-home --check
+```
+
+Remove `/tmp/test-home` after testing.
