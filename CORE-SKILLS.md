@@ -37,6 +37,18 @@ Cross-harness binding behavior compiled by [`setup-agents.py`](setup-agents.py):
 | Codex CLI | Injected `## Assigned skills` prompt guidance (primary applies when running `orchestrator` profile; subagents always scoped) | `~/.agents/skills/` | `render_codex_agent` |
 | Antigravity CLI | Frontmatter `skills:` list + injected `## Assigned skills` prompt guidance (reinforced by `shared-guardrails.md` precedence) | `~/.agents/skills/` | `render_agy_agent` |
 
+### Recommended Skill Budget by Role
+
+General role-budget reference across multi-agent setups (example skill names are illustrative, not local `skills/*` catalog slugs). In `agent-setup`, keep subagents within the 0–5 Claude Code preload cap above and keep `explorer` and `implementer-simple` at `[]` by default:
+
+| Agent Role | Target Skill Count | Focus & Context Strategy | Example Skills |
+| --- | --- | --- | --- |
+| Orchestrator | 3 – 6 (routing & workflow) | Keep implementation details out of the main thread. Only load high-level delegation, planning, and handoff skills. | `task-decomposition`, `delegate-implementer`, `git-worktree-mgmt`, `handoff-protocol` |
+| Explorer | 2 – 4 (read-only search) | Optimize for fast, low-token discovery without write/mutation instructions cluttering the prompt. | `codebase-search`, `dependency-mapper`, `docs-lookup`, `ast-grep-patterns` |
+| Implementer (Simple) | 2 – 4 (narrow & deterministic) | Run on a faster/cheaper model for routine tasks. Give it strict, repeatable formatting and test skills so it doesn't overthink. | `tdd-workflow`, `lint-and-format`, `component-boilerplate` |
+| Implementer (Complex) | 4 – 8 (domain & architecture) | Run on a frontier reasoning model. Load deeper domain conventions, concurrency/security rules, and migration procedures. | `db-migration-rules`, `concurrency-patterns`, `api-design-spec`, `security-hardening`, `refactor-playbook` |
+| Advisor | 2 – 5 (read-only audit) | Runs with a clean context at commitment boundaries to return ship, fix-first, or rethink. Needs rubrics, not coding how-tos. | `adversarial-code-review`, `security-audit`, `diff-verification`, `architecture-rubric` |
+
 ## Recommended Skills per Agent by Work Area
 
 All slugs below are verified against cloned repositories currently under `skills/*`. Keep `explorer` and `implementer-simple` at `[]` across every work area. Ready-made work-area profiles (`terraform`, `gcp`, `golang`) live under `profile:` in [`skills.yaml`](skills.yaml); switch with `./setup-agents.py --profile <name> --prune` and return to baseline with `./setup-agents.py --profile default --prune`. For custom swaps, keep each subagent within the 0–5 cap.

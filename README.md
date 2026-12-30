@@ -105,8 +105,8 @@ Built-in harness agents (`general`, `explore`, `build`, `plan`) are banned. Only
 flowchart TD
   U["User"] <--> O["`orchestrator (Primary Hub)
 Plans, routes, validates,
-task-branch commit + approved push/PR
-No file edits`"]
+commit + pre-approved draft PR
+(ready/merge gated); no file edits`"]
 
   subgraph readonly["Read-Only Spokes"]
     E["`explorer
@@ -197,15 +197,15 @@ advisor diff pass`"]
 
   IS -->|"Simple done"| VAL
   ADV_D --> VAL
-  VAL --> COMMIT["Auto local commit on task branch"]
-  COMMIT --> GATE["Separate push / PR approval gate"]
+  VAL --> COMMIT["Local commit + pre-approved push/draft PR"]
+  COMMIT --> GATE["Ready / merge PR approval gate"]
 ```
 
 ### Agent Roles, Exemptions & Budget Caps
 
 | Agent | Mode | Scope | Write / Shell Access |
 | --- | --- | --- | --- |
-| `orchestrator` | Primary | Plan, classify, route, validate, create task branch & local commit, run approved push/PR | No file edits; shell `ask` with destructive denies |
+| `orchestrator` | Primary | Plan, classify, route, validate, create task branch & local commit, run pre-approved push/draft PR (stops at draft PR) and approved ready/merge | No file edits; shell `ask` with destructive denies |
 | `explorer` | Subagent | Local code discovery and consented public-web lookups; returns inline Hybrid Evidence Manifest | Read-only (no edits, shell, or spawning) |
 | `advisor` | Subagent | Evidence-based `architecture`, `feasibility`, `diff`, and fresh `adversary` passes | Read-only, no web (no edits, shell, or spawning) |
 | `implementer-simple` | Subagent | Simple tier (1–2 files), Anchored Edit Specs (or strict `Replace`/`With` on `local/*`), named tests | Stage-only edits; no commit/PR/protected files |
@@ -227,7 +227,7 @@ Budget caps prevent runaway loops:
 
 | Dimension | Single Agent | Orchestrator + Executor (2-Agent) | Current 5-Agent Hub-and-Spoke |
 | --- | --- | --- | --- |
-| **Blast radius & permissions** | High: one agent reads, edits, runs shell, and commits. | Medium: planner avoids edits, executor still handles discovery, edits, and tests. | Low: read-only spokes, stage-only implementers, edit-less hub, validated task-branch local commit + explicit push/PR gate. |
+| **Blast radius & permissions** | High: one agent reads, edits, runs shell, and commits. | Medium: planner avoids edits, executor still handles discovery, edits, and tests. | Low: read-only spokes, stage-only implementers, edit-less hub, validated task-branch local commit + pre-approved draft PR (ready/merge gated). |
 | **Context hygiene** | Low: search dumps, logs, and diffs crowd one window. | Medium: planning is separated, executor accumulates search + edit + test noise. | High: `explorer` returns bounded inline evidence; `advisor` reads evidence only; fresh `adversary` avoids anchoring. |
 | **Model cost efficiency** | Poor for mixed work: top model handles grep and boilerplate edits. | Moderate: planner on high tier, executor carries both trivial and hard edits on one tier. | High on cloud tiers: low/`local/*` for discovery and trivial edits, strong coder for complex work, `xhigh` only for review passes. |
 | **Latency & coordination overhead** | Lowest: zero handoffs or serialization. | Low–medium: one handoff per edit cycle. | Highest: inline evidence serialization, approval gates, and sequential runs when `local/*` models are configured. |
@@ -241,7 +241,7 @@ Budget caps prevent runaway loops:
   - Enforces least-privilege denies instead of relying on prompt discipline alone (no accidental commit, push, protected-file edit, or destructive git command during exploration or debugging).
   - Keeps primary context cleaner by pushing raw discovery and failed test-loop noise into subagents.
   - Routes cheap lookups and 1–2 file edits off the top-tier reasoning model.
-  - Adds independent evidence-only review (`advisor`) and separate plan/local-commit vs. push/PR approvals on risky changes.
+  - Adds independent evidence-only review (`advisor`) and single upfront pre-write approval through draft PR vs. explicit ready/merge PR approval on risky changes.
 - **Cons:**
   - Keeps bounded hub-and-spoke handoff latency and coordination overhead: Hybrid Evidence Manifests, Anchored Edit Specs, and compact failure digests avoid full source re-serialization, but summaries, version stamps, approval gates, and escalations still route through `orchestrator`.
   - When `implementer-simple` runs on a `local/*` backend, `## Local strict search-and-replace` still requires exact unique `Replace`/`With` blocks, adding friction on small edits that a single agent could apply in one turn.
