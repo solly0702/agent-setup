@@ -3,6 +3,8 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -3200,9 +3202,75 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         self.assertIn("--redact", ge.content)
         self.assertIn("set -o pipefail", ge.content)
         self.assertIn("git status --porcelain", ge.content)
-        self.assertIn("clean = exit `1`", ge.content)
+        self.assertIn("clean = exit `0`", ge.content)
+        self.assertIn("exit `10` = potential match", ge.content)
+        self.assertIn("(^|[^[:alnum:]-])sk-[[:alnum:]_-]{16,}", ge.content)
+        self.assertIn("sk_(live|test)_[[:alnum:]]{16,}", ge.content)
+        self.assertIn("AWS_SECRET_" + "ACCESS_KEY", ge.content)
         self.assertNotIn("gitleaks detect --no-git", ge.content)
         self.assertNotIn("gh pr create", ge.content)
+
+        grep_bin = shutil.which("grep")
+        self.assertIsNotNone(grep_bin)
+        assert grep_bin is not None
+        regex_match = re.search(r"grep -Eq '([^']+)'", ge.content)
+        self.assertIsNotNone(regex_match)
+        assert regex_match is not None
+        secret_regex = regex_match.group(1)
+        positives = [
+            "sk-" + "a" * 16,
+            "+sk-" + "a" * 16,
+            "prod_" + "sk-proj-" + "b" * 16,
+            "sk-ant-api03-" + "d" * 16,
+            "sk_" + "live_" + "c" * 16,
+            "AWS_SECRET_" + "ACCESS_KEY=1",
+            "https://" + "user" + ":" + "pass" + "@example.invalid/",
+        ]
+        negatives = [
+            "task-decomposition",
+            "disk-usage",
+            "flask-sqlalchemy-migration",
+            "sk-short123",
+        ]
+        for sample in positives:
+            res = subprocess.run(
+                [grep_bin, "-Eq", secret_regex],
+                input=sample + "\n",
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, f"expected match for {sample!r}")
+        for sample in negatives:
+            res = subprocess.run(
+                [grep_bin, "-Eq", secret_regex],
+                input=sample + "\n",
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(res.returncode, 1, f"expected no match for {sample!r}")
+
+        pipe_match = re.search(
+            r"(set -o pipefail; git diff --cached \| \( grep -Eq '[^']+'; [^)]+\))",
+            ge.content,
+        )
+        self.assertIsNotNone(pipe_match)
+        assert pipe_match is not None
+        subshell = pipe_match.group(1).split("| ", 1)[1]
+        shell_bin = shutil.which("zsh") or shutil.which("bash")
+        self.assertIsNotNone(shell_bin)
+        assert shell_bin is not None
+        for cmd, input_text, expected_rc in (
+            (f"set -o pipefail; (exit 128) | {subshell}", "", 128),
+            (f"set -o pipefail; cat | {subshell}", "plain clean line\n", 0),
+            (f"set -o pipefail; cat | {subshell}", "sk-" + "a" * 16 + "\n", 10),
+        ):
+            res = subprocess.run(
+                [shell_bin, "-c", cmd],
+                input=input_text,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(res.returncode, expected_rc, f"cmd={cmd!r} stderr={res.stderr!r}")
 
         for impl_name in ("implementer-simple", "implementer-complex"):
             impl_body = agents[impl_name].body
@@ -3217,10 +3285,83 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             self.assertIn(remote_cmd, ar.content)
         self.assertIn("explicit user approval required", ar.content.lower())
         self.assertIn("env -u GH_REPO", ar.content)
+        for ar_token in (
+            "env -u GH_REPO -u GH_HOST",
+            "isArchived",
+            "https://github.com/",
+            "gh-resolved",
+            "pushurl",
+            "publish_gate=<no-commit|local-only|push-only|draft-pr>",
+            r"^url\..*\.(push)?insteadof$",
+            "--local --includes --get-regexp",
+            "baseRefName == defaultBranchRef.name",
+            "initial `push-only`",
+            "git diff-tree --root --no-commit-id -r",
+            "git ls-remote --exit-code --heads",
+            "git rev-list HEAD --not --remotes=",
+            "GIT_TERMINAL_PROMPT=0 git push -u",
+            "refs/heads/<branch>:refs/heads/<branch>",
+            "no push",
+            "no pr",
+            "no commit",
+            "publish_gate",
+            "mode 160000",
+        ):
+            self.assertIn(ar_token, ar.content)
 
-        orch_body = agents["orchestrator"].body
+        git_bin = shutil.which("git")
+        self.assertIsNotNone(git_bin)
+        assert git_bin is not None
+        rewrite_pattern = r"^url\..*\.(push)?insteadof$"
+        for setting in (
+            None,
+            ("url.https://example.invalid/.pushInsteadOf", "https://github.com/"),
+            ("url.https://example.invalid/.insteadOf", "https://github.com/"),
+        ):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                init_res = subprocess.run(
+                    [git_bin, "init", "--quiet"],
+                    cwd=tmpdir,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(init_res.returncode, 0, init_res.stderr)
+                if setting is not None:
+                    cfg_res = subprocess.run(
+                        [git_bin, "config", "--local", setting[0], setting[1]],
+                        cwd=tmpdir,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(cfg_res.returncode, 0, cfg_res.stderr)
+                check_res = subprocess.run(
+                    [git_bin, "config", "--local", "--includes", "--get-regexp", rewrite_pattern],
+                    cwd=tmpdir,
+                    capture_output=True,
+                    text=True,
+                )
+                expected_rc = 1 if setting is None else 0
+                self.assertEqual(check_res.returncode, expected_rc, f"setting={setting!r}")
+
+        ow = rules["orchestrator-workflow"]
+        for stale in (
+            "push and PR remain approval-gated",
+            "push and PR remain gated on explicit user approval",
+            "(a draft never authorizes a push or PR)",
+        ):
+            self.assertNotIn(stale, ow.content)
+        self.assertIn("stopping at draft PR", ow.content)
+        self.assertIn("gitleaks", ow.content)
+
+        orch = agents["orchestrator"]
+        orch_body = orch.body
         self.assertIn("`grilling` skill (when assigned)", orch_body)
         self.assertIn("never commit directly to the default branch", orch_body)
+        self.assertIn("stopping at the draft PR", orch_body)
+        self.assertIn(
+            setup_agents.Permission(action="shell", resource="*", effect="ask"),
+            orch.permissions,
+        )
 
 
 if __name__ == "__main__":

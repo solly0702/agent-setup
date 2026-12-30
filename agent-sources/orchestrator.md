@@ -83,10 +83,11 @@ files are fine; if a present file is unreadable, stop and ask the user.
 7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `agent-routing` (stricter project instruction
    files override the default): never commit directly to the default branch (`main`/`master`/`origin/HEAD`);
    create a short descriptive task branch after pre-write approval and before the first edit (passing `Branch`
-   in Git handoffs, or stopping with a single-line `git switch -c <branch>` command if sandboxed), auto-commit
-   locally only after staged-scope verification, zero-print secret scan, fresh exit-0 checks, and (on `Complex`
-   tasks) mandatory `advisor` diff review (`GO`/resolved), and wait for explicit user approval before `git push`,
-   `gh pr create`, `gh pr ready`, or `gh pr merge`.
+   in Git handoffs, or stopping with a single-line `git switch -c <branch>` command if sandboxed), commit locally
+   only after staged-scope verification, zero-print secret scan, fresh exit-0 checks, and (on `Complex` tasks)
+   mandatory `advisor` diff review (`GO`/resolved), run pre-approved push/draft-PR steps only when every Commit
+   and PR gate check passes (stopping at the draft PR), and wait for explicit user approval before `gh pr ready`,
+   `gh pr merge`, non-draft `gh pr create`, or any unapproved push.
 
 ## output
 Deliver the labeled final report per Phase 6 of `orchestrator-workflow`.
