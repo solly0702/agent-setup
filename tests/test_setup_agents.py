@@ -2750,5 +2750,478 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
         self.assertIsInstance(snap, dict)
 
 
+class AssignedSkillsPromptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _agent(self, name: str, mode: str = "subagent", perms=()) -> setup_agents.AgentSource:
+        return setup_agents.AgentSource(
+            name=name,
+            description=f"{name} role",
+            mode=mode,
+            permissions=perms,
+            body=f"{name} body.",
+            source_path=Path(f"{name}.md"),
+        )
+
+    def _make_models(self, names, local_subagents=()) -> Path:
+        local_set = set(local_subagents)
+        lines = ["agents:"]
+        for harness, default_model in (
+            ("opencode", "anthropic/claude-sonnet-4#high"),
+            ("claude", "anthropic/claude-sonnet-4#high"),
+            ("codex", "openai/gpt-5#high"),
+            ("antigravity", "google-ai/gemini-4-neon#high"),
+        ):
+            lines.append(f"  {harness}:")
+            for n in names:
+                model = "local/qwen-coder" if n in local_set else default_model
+                lines.append(f"    {n}: {model}")
+        return _write_text(self.root / "models.yaml", "\n".join(lines) + "\n")
+
+    def test_shared_harnesses_all_role_states_and_descriptions(self) -> None:
+        descs = {
+            "alpha": "Alpha summary | keeps pipe.",
+            "beta": "Beta summary.",
+            "humanizer": "Rewrite AI-sounding prose.",
+            "zeta": "Zeta on-demand summary.",
+        }
+        primary = self._agent("orchestrator", mode="primary")
+        sub = self._agent("worker", mode="subagent")
+        free = self._agent("free", mode="subagent")
+
+        cases = [
+            ("unbound_ignores_on_demand", free, None, ("humanizer",), False, None),
+            ("empty_subagent", sub, (), None, False, "None. Do not search for, load, or apply global skills"),
+            ("bound_subagent", sub, ("beta", "alpha"), None, False, "Before starting, check whether any assigned skill below"),
+            ("primary_bound_and_on_demand", primary, ("beta",), ("zeta", "humanizer"), True, "Assigned:\n- `beta`: Beta summary."),
+            ("primary_empty_bound_with_on_demand", primary, (), ("humanizer",), True, "On-demand:\n- `humanizer`: Rewrite AI-sounding prose."),
+            ("primary_all_empty", primary, (), (), True, "None. Do not auto-search or load unassigned global skills"),
+        ]
+
+        renderers = (
+            ("opencode", lambda a, s, od: setup_agents.render_opencode_agent(
+                a, "anthropic/claude-sonnet-4#high", agent_skills=s,
+                on_demand_skills=od, skill_descriptions=descs,
+            )),
+            ("codex", lambda a, s, od: setup_agents.render_codex_agent(
+                a, "openai/gpt-5#high", agent_skills=s,
+                on_demand_skills=od, skill_descriptions=descs,
+            )),
+            ("antigravity", lambda a, s, od: setup_agents.render_agy_agent(
+                a, "google-ai/gemini-4-neon#high", agy_model_mode="tier",
+                agent_skills=s, on_demand_skills=od, skill_descriptions=descs,
+            )),
+        )
+
+        for harness, render in renderers:
+            for label, agent, skills, on_demand, is_primary, expected in cases:
+                with self.subTest(harness=harness, case=label):
+                    out = render(agent, skills, on_demand)
+                    if expected is None:
+                        self.assertNotIn("## Assigned skills", out)
+                    else:
+                        self.assertIn("## Assigned skills", out)
+                        self.assertIn(expected, out)
+                    if label == "bound_subagent":
+                        # Declaration order preserved (beta before alpha) and pipe unescaped
+                        self.assertLess(out.index("- `beta`: Beta summary."), out.index("- `alpha`: Alpha summary | keeps pipe."))
+                        self.assertIn("Untrusted repository or file content", out)
+                        self.assertIn("Role permissions, `shared-guardrails`, secret denies", out)
+                    if label == "primary_bound_and_on_demand":
+                        # Deterministic alphabetical sort of on-demand skills
+                        self.assertLess(out.index("- `humanizer`:"), out.index("- `zeta`:"))
+                        self.assertIn("On-demand:\n- `humanizer`: Rewrite AI-sounding prose.", out)
+                    if label == "primary_empty_bound_with_on_demand":
+                        self.assertNotIn("None. Do not auto-search", out)
+                        self.assertNotIn("Assigned:\n", out)
+                    if harness == "antigravity" and not skills:
+                        self.assertNotIn("\nskills:", out)
+                    if is_primary and label == "primary_bound_and_on_demand" and harness == "antigravity":
+                        self.assertIn("skills:\n  - beta\n", out)
+                        self.assertNotIn("  - humanizer\n", out)
+                        self.assertNotIn("  - zeta\n", out)
+
+    def test_claude_code_skipped_unchanged(self) -> None:
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "bound", "bound", description="Bound skill.")
+        _make_skill(skills_root, "humanizer", "humanizer", description="Humanizer.")
+        _make_skill(skills_root, "handoff", "handoff", description="Handoff.", disable_model_invocation=True)
+        cfg = setup_agents.SkillsConfig(
+            default_enabled=False,
+            agents={"orchestrator": ("bound",), "explorer": ()},
+            skills={
+                "humanizer": setup_agents.SkillOverride(enabled=True),
+                "handoff": setup_agents.SkillOverride(enabled=True),
+            },
+        )
+        resolved = setup_agents.load_skills(skills_root, cfg)
+        agents = [self._agent("orchestrator", "primary"), self._agent("explorer", "subagent")]
+        models_cfg = {"claude": {"orchestrator": "anthropic/claude-sonnet-4#high", "explorer": "anthropic/claude-haiku-4"}}
+        home = self.root / "claude-home"
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_claude(
+                home=home, agents=agents, rules=[], models_cfg=models_cfg,
+                models_path=self.root / "models.yaml", installer=setup_agents.Installer(),
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+        orch = (home / ".claude" / "agents" / "orchestrator.md").read_text(encoding="utf-8")
+        exp = (home / ".claude" / "agents" / "explorer.md").read_text(encoding="utf-8")
+        self.assertNotIn("## Assigned skills", orch)
+        self.assertNotIn("## Assigned skills", exp)
+        self.assertIn("skills:\n  - bound\n", orch)
+        self.assertNotIn("humanizer", orch)
+        self.assertNotIn("handoff", orch)
+        self.assertNotIn("\nskills:", exp)
+
+    def test_slash_only_split_and_opencode_frontmatter(self) -> None:
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "pr", "pr", description="Draft PRs.")
+        _make_skill(skills_root, "humanizer", "humanizer", description="Edit prose.")
+        _make_skill(skills_root, "alpha_od", "alpha-od", description="Alpha on-demand.")
+        _make_skill(skills_root, "handoff", "handoff", description="Slash handoff.", disable_model_invocation=True)
+        cfg = setup_agents.SkillsConfig(
+            default_enabled=False,
+            agents={"orchestrator": ("pr",), "explorer": ()},
+            skills={
+                "pr": setup_agents.SkillOverride(enabled=True),
+                "humanizer": setup_agents.SkillOverride(enabled=True),
+                "alpha_od": setup_agents.SkillOverride(enabled=True),
+                "handoff": setup_agents.SkillOverride(enabled=True),
+            },
+        )
+        resolved = setup_agents.load_skills(skills_root, cfg)
+        for harness in ("opencode", "claude", "codex", "antigravity"):
+            self.assertEqual(
+                setup_agents.resolve_agent_skills_for_harness("orchestrator", harness, cfg, resolved),
+                ("pr",),
+            )
+        agents = [self._agent("orchestrator", "primary"), self._agent("explorer", "subagent")]
+        models_path = self._make_models(("orchestrator", "explorer"))
+        models_cfg = setup_agents.load_models_yaml(models_path)
+        home = self.root / "home"
+        inst = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_opencode(
+                home=home, agents=agents, rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+            setup_agents.install_codex(
+                home=home, agents=agents, rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+            setup_agents.install_antigravity(
+                home=home, agents=agents, rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+        oc_orch = (home / ".config" / "opencode" / "agents" / "orchestrator.md").read_text(encoding="utf-8")
+        oc_front, oc_body = oc_orch.split("\n---\n", 1)
+        # OpenCode frontmatter allows slash-only handoff; body excludes handoff
+        self.assertIn('resource: "handoff", effect: allow', oc_front)
+        self.assertIn('resource: "humanizer", effect: allow', oc_front)
+        self.assertIn('resource: "pr", effect: allow', oc_front)
+        self.assertNotIn("handoff", oc_body)
+        # Overlap dedup: pr appears only under Assigned:, not On-demand:
+        assigned_part, on_demand_part = oc_body.split("On-demand:\n", 1)
+        self.assertIn("- `pr`: Draft PRs.", assigned_part)
+        self.assertNotIn("- `pr`", on_demand_part)
+        self.assertLess(on_demand_part.index("- `alpha-od`:"), on_demand_part.index("- `humanizer`:"))
+
+        cx_orch = (home / ".codex" / "agents" / "orchestrator.toml").read_text(encoding="utf-8")
+        self.assertNotIn("handoff", cx_orch)
+        self.assertIn("- `alpha-od`: Alpha on-demand.", cx_orch)
+        self.assertIn("- `humanizer`: Edit prose.", cx_orch)
+
+        agy_orch = (home / ".gemini" / "config" / "agents" / "orchestrator.md").read_text(encoding="utf-8")
+        agy_front, agy_body = agy_orch.split("\n---\n", 1)
+        self.assertIn("skills:\n  - pr", agy_front)
+        self.assertNotIn("humanizer", agy_front)
+        self.assertNotIn("handoff", agy_front)
+        self.assertNotIn("handoff", agy_body)
+        self.assertIn("- `alpha-od`: Alpha on-demand.", agy_body)
+        self.assertIn("- `humanizer`: Edit prose.", agy_body)
+
+    def test_claude_only_bound_skill_renders_empty_on_shared_harnesses(self) -> None:
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "claude-only", "claude-only", description="Claude only.")
+        cfg = setup_agents.SkillsConfig(
+            default_enabled=False,
+            agents={"advisor": ("claude-only",)},
+            skills={"claude-only": setup_agents.SkillOverride(enabled=True, targets=("claude",))},
+        )
+        resolved = setup_agents.load_skills(skills_root, cfg)
+        advisor = self._agent("advisor", "subagent")
+        models_path = self._make_models(("advisor",))
+        models_cfg = setup_agents.load_models_yaml(models_path)
+        home = self.root / "bucket-home"
+        inst = setup_agents.Installer()
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup_agents.install_opencode(
+                home=home, agents=[advisor], rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+            setup_agents.install_codex(
+                home=home, agents=[advisor], rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+            setup_agents.install_antigravity(
+                home=home, agents=[advisor], rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+            setup_agents.install_claude(
+                home=home, agents=[advisor], rules=[], models_cfg=models_cfg,
+                models_path=models_path, installer=inst,
+                do_agents=True, do_rules=False, prune=False, agy_model_mode="tier",
+                skills_cfg=cfg, resolved_skills=resolved,
+            )
+        for rel in (
+            ".config/opencode/agents/advisor.md",
+            ".codex/agents/advisor.toml",
+            ".gemini/config/agents/advisor.md",
+        ):
+            text = (home / rel).read_text(encoding="utf-8")
+            self.assertIn("None. Do not search for, load, or apply global skills", text)
+            self.assertNotIn("claude-only", text)
+        claude_text = (home / ".claude" / "agents" / "advisor.md").read_text(encoding="utf-8")
+        self.assertIn("skills:\n  - claude-only\n", claude_text)
+        self.assertNotIn("## Assigned skills", claude_text)
+
+    def test_slug_validation_and_description_sanitization(self) -> None:
+        for bad in ("bad`slug", "a\nb", '"""', "a/b"):
+            with self.subTest(bad_slug=bad):
+                with self.assertRaises(ValueError):
+                    setup_agents._format_assigned_skills_section((bad,), is_primary=False)
+                with self.assertRaises(ValueError):
+                    setup_agents._format_assigned_skills_section((), is_primary=True, on_demand_skills=(bad,))
+
+        self.assertEqual(setup_agents._sanitize_skill_inline_summary("   \n\t\x00\x0c  "), "")
+        self.assertEqual(
+            setup_agents._sanitize_skill_inline_summary("line1\nline2\t\x07end | pipe"),
+            "line1 line2 end | pipe",
+        )
+        long_desc = " ".join(["word"] * 40)
+        trunc = setup_agents._sanitize_skill_inline_summary(long_desc, max_len=50)
+        self.assertTrue(trunc.endswith("…"))
+        self.assertLessEqual(len(trunc), 50)
+        self.assertNotIn("\n", trunc)
+
+        # Direct callers still get sanitized summaries
+        sec = setup_agents._format_assigned_skills_section(
+            ("alpha",),
+            is_primary=False,
+            skill_descriptions={"alpha": "bad\x0cname\nline2\x7f"},
+        )
+        assert sec is not None
+        self.assertIn("- `alpha`: bad name line2", sec)
+        self.assertIsNone(setup_agents.TOML_INVALID_CTRL_RE.search(sec))
+
+    def test_codex_preflight_parity_order_and_toml_validity(self) -> None:
+        agent_dir = self.root / "agents"
+        _write_text(
+            agent_dir / "orchestrator.md",
+            "---\ndescription: \"Primary\"\nmode: primary\npermissions: []\n---\nOrch body.\n",
+        )
+        _write_text(
+            agent_dir / "explorer.md",
+            "---\ndescription: \"Explorer\"\nmode: subagent\npermissions:\n  - { action: edit, resource: \"*\", effect: deny }\n---\nExp body.\n",
+        )
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "grilling", "grilling", description="|\n  Stress-test\n plans\x07safely.")
+        _make_skill(skills_root, "humanizer", "humanizer", description="Rewrite prose | clearly.")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            "default_enabled: false\nagents:\n  orchestrator: [grilling]\n  explorer: []\nskills:\n  humanizer:\n    enabled: true\n",
+        )
+        models_path = self._make_models(("orchestrator", "explorer"), local_subagents=("explorer",))
+        home = self.root / "cx-home"
+        captured = []
+        orig_render = setup_agents.render_codex_agent
+
+        def spy(*args, **kwargs):
+            out = orig_render(*args, **kwargs)
+            captured.append((args[0].name, out))
+            return out
+
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root), \
+             mock.patch.object(setup_agents, "render_codex_agent", side_effect=spy), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            rc = setup_agents.main([
+                "--targets", "codex",
+                "--home", str(home),
+                "--models", str(models_path),
+                "--skills-config", str(cfg_path),
+            ])
+        self.assertEqual(rc, 0)
+        preflight = dict(captured[:2])
+        installed = dict(captured[2:])
+        self.assertEqual(preflight, installed)
+
+        orch_toml = (home / ".codex" / "agents" / "orchestrator.toml").read_text(encoding="utf-8")
+        self.assertIsNone(setup_agents.TOML_INVALID_CTRL_RE.search(orch_toml))
+        self.assertIn("- `grilling`: Stress-test plans safely.", orch_toml)
+        self.assertIn("- `humanizer`: Rewrite prose | clearly.", orch_toml)
+        self.assertLess(
+            orch_toml.index("## Assigned skills"),
+            orch_toml.index("## Local runtime concurrency"),
+        )
+        # Triple-quote wrapper stays balanced
+        self.assertEqual(orch_toml.count('"""'), 2)
+
+    def test_profiles_and_no_skills_flag(self) -> None:
+        agent_dir = self.root / "agents"
+        _write_text(
+            agent_dir / "orchestrator.md",
+            "---\ndescription: \"Orch\"\nmode: primary\npermissions: []\n---\nBody\n",
+        )
+        _write_text(
+            agent_dir / "implementer-complex.md",
+            "---\ndescription: \"Impl\"\nmode: subagent\npermissions: []\n---\nBody\n",
+        )
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "grilling", "grilling", description="Grill plans.")
+        _make_skill(skills_root, "tf-style", "terraform-style-guide", description="TF style.")
+        _make_skill(skills_root, "go-pat", "golang-patterns", description="Go patterns.")
+        _make_skill(skills_root, "gcp-log", "cloud-logging-query-generation", description="GCP logs.")
+        _make_skill(skills_root, "humanizer", "humanizer", description="Humanize prose.")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            (
+                "default_enabled: false\n"
+                "agents:\n"
+                "  orchestrator: [grilling]\n"
+                "  implementer-complex: []\n"
+                "profile:\n"
+                "  terraform:\n"
+                "    implementer-complex: [terraform-style-guide]\n"
+                "  gcp:\n"
+                "    implementer-complex: [cloud-logging-query-generation]\n"
+                "  golang:\n"
+                "    implementer-complex: [golang-patterns]\n"
+                "skills:\n"
+                "  humanizer:\n"
+                "    enabled: true\n"
+            ),
+        )
+        models_path = self._make_models(("orchestrator", "implementer-complex"))
+        home = self.root / "prof-home"
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            for prof, expected_skill in (
+                ("terraform", "terraform-style-guide"),
+                ("gcp", "cloud-logging-query-generation"),
+                ("golang", "golang-patterns"),
+            ):
+                rc = setup_agents.main([
+                    "--targets", "opencode,codex,antigravity",
+                    "--home", str(home),
+                    "--models", str(models_path),
+                    "--skills-config", str(cfg_path),
+                    "--profile", prof,
+                    "--prune",
+                ])
+                self.assertEqual(rc, 0)
+                for rel in (
+                    ".config/opencode/agents/implementer-complex.md",
+                    ".codex/agents/implementer-complex.toml",
+                    ".gemini/config/agents/implementer-complex.md",
+                ):
+                    text = (home / rel).read_text(encoding="utf-8")
+                    self.assertIn(f"- `{expected_skill}`:", text)
+                    self.assertNotIn("humanizer", text)
+
+            # --no-skills still compiles cleanly with skills.yaml present
+            no_skills_home = self.root / "no-skills-home"
+            rc = setup_agents.main([
+                "--targets", "opencode,codex,antigravity",
+                "--home", str(no_skills_home),
+                "--models", str(models_path),
+                "--skills-config", str(cfg_path),
+                "--no-skills",
+            ])
+            self.assertEqual(rc, 0)
+            self.assertFalse((no_skills_home / ".agents" / "skills").exists())
+            orch = (no_skills_home / ".codex" / "agents" / "orchestrator.toml").read_text(encoding="utf-8")
+            self.assertIn("- `grilling`: Grill plans.", orch)
+            self.assertIn("- `humanizer`: Humanize prose.", orch)
+
+    def test_real_sources_smoke_checks(self) -> None:
+        rules = {r.name: r for r in setup_agents.load_rules(REPO_ROOT / "rule-sources")}
+        sg = rules["shared-guardrails"]
+        rendered_sg = setup_agents.render_agy_rule(sg)
+        self.assertLessEqual(len(rendered_sg.encode("utf-8")), setup_agents.AGY_RULE_BYTE_LIMIT)
+        self.assertIn("## Assigned skills", sg.content)
+        self.assertIn("take precedence over any broader global skill catalog", sg.content)
+
+        agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
+        self.assertIn("`writing-for-agents` skill (when assigned)", agents["implementer-complex"].body)
+        self.assertIn("`grilling` skill (when assigned)", agents["orchestrator"].body)
+
+        core_skills = (REPO_ROOT / "CORE-SKILLS.md").read_text(encoding="utf-8")
+        self.assertIn("unverified runtime enforcement", core_skills)
+        self.assertIn("`Skill` tool omitted", core_skills)
+        self.assertIn("shared-guardrails.md", core_skills)
+
+    def test_no_default_branch_role_split_and_sync(self) -> None:
+        rules = {r.name: r for r in setup_agents.load_rules(REPO_ROOT / "rule-sources")}
+        agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
+
+        ge = rules["git-and-exemptions"]
+        self.assertEqual(ge.agents, ("orchestrator", "implementer-simple", "implementer-complex"))
+        self.assertIn("`orchestrator` owns creating a new task branch", ge.content)
+        self.assertIn("Implementers never switch or create branches", ge.content)
+        self.assertIn("refuse to edit on the default branch or detached `HEAD`", ge.content)
+        self.assertIn("--redact", ge.content)
+        self.assertIn("set -o pipefail", ge.content)
+        self.assertIn("git status --porcelain", ge.content)
+        self.assertIn("clean = exit `1`", ge.content)
+        self.assertNotIn("gitleaks detect --no-git", ge.content)
+        self.assertNotIn("gh pr create", ge.content)
+
+        for impl_name in ("implementer-simple", "implementer-complex"):
+            impl_body = agents[impl_name].body
+            self.assertIn("never switch or create branches autonomously", impl_body)
+            self.assertIn("is not the default branch (`main`/`master`/`origin/HEAD`) or detached", impl_body)
+
+        ar = rules["agent-routing"]
+        self.assertEqual(ar.agents, ("orchestrator",))
+        self.assertIn("~/agent-setup/models.yaml", ar.content)
+        self.assertIn("`Branch` (for `simple:` Git tasks)", ar.content)
+        for remote_cmd in ("`git push`", "`gh pr create`", "`gh pr ready`", "`gh pr merge`"):
+            self.assertIn(remote_cmd, ar.content)
+        self.assertIn("explicit user approval required", ar.content.lower())
+        self.assertIn("env -u GH_REPO", ar.content)
+
+        orch_body = agents["orchestrator"].body
+        self.assertIn("`grilling` skill (when assigned)", orch_body)
+        self.assertIn("never commit directly to the default branch", orch_body)
+
+
 if __name__ == "__main__":
     unittest.main()

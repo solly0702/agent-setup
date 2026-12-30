@@ -36,7 +36,7 @@ Hub-and-spoke only: `orchestrator` is the sole spawner, spokes return directly t
 
 | Agent | Mode | Responsibility & Boundaries |
 | --- | --- | --- |
-| `orchestrator` | Primary | Plan, classify, route, validate, run approved commit/PR; edit denied, shell `ask` with destructive denies. |
+| `orchestrator` | Primary | Plan, classify, route, validate, run task-branch local commit + approved push/PR; edit denied, shell `ask` with destructive denies. |
 | `explorer` | Subagent | Local discovery + consented public web; inline Hybrid Evidence Manifest; read-only (no edit/shell/subagent). |
 | `advisor` | Subagent | Evidence-only `architecture`, `feasibility`, `adversary`, and `diff` passes; read-only, no web. |
 | `implementer-simple` | Subagent | `Simple` tier (1–2 files), Anchored Edit Specs (or strict `Replace`/`With` on `local/*`); stage-only, no protected files. |
