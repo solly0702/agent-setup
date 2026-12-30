@@ -29,7 +29,6 @@ Usage:
   ./setup-agents.py --targets opencode,claude,codex,antigravity
   ./setup-agents.py --prune
   ./setup-agents.py --prune-unmanaged
-  ./setup-agents.py --skills-index
   ./setup-agents.py --watch
   ./setup-agents.py --home /tmp/test-home
 """
@@ -58,7 +57,7 @@ RULE_SOURCES_DIR = SCRIPT_DIR / "rule-sources"
 SKILL_SOURCES_DIR = SCRIPT_DIR / "skills"
 DEFAULT_MODELS_FILE = SCRIPT_DIR / "models.yaml"
 DEFAULT_SKILLS_CONFIG = SCRIPT_DIR / "skills.yaml"
-DEFAULT_SKILLS_INDEX = SCRIPT_DIR / "skills_index.md"
+DEFAULT_SKILLS_INDEX = SCRIPT_DIR / "SKILLS-INDEX.md"
 
 ALL_TARGETS = ("opencode", "claude", "codex", "antigravity")
 TARGET_ALIASES = {"agy": "antigravity"}
@@ -83,7 +82,7 @@ VALID_PERM_ACTIONS = frozenset({"edit", "shell", "subagent", "webfetch", "websea
 VALID_PERM_EFFECTS = frozenset({"allow", "ask", "deny"})
 REQUIRED_PERM_KEYS = frozenset({"action", "resource", "effect"})
 
-SKILL_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SKILL_SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 SKILL_PRUNE_DIRS = frozenset(
     {
         "node_modules",
@@ -209,6 +208,9 @@ class SkillsConfig:
     ignore_paths: Tuple[str, ...] = ()
     agents: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
     skills: Dict[str, SkillOverride] = field(default_factory=dict)
+    include_paths: Tuple[str, ...] = ()
+    profiles: Dict[str, Dict[str, Tuple[str, ...]]] = field(default_factory=dict)
+    base_agents: Optional[Dict[str, Tuple[str, ...]]] = None
 
 
 @dataclass(frozen=True)
@@ -797,15 +799,47 @@ def _normalize_ignore_dir(name: Any, path: Path, lineno: int) -> str:
     return name
 
 
-def _normalize_ignore_path(raw: Any, path: Path, lineno: int) -> str:
-    if not isinstance(raw, str) or not raw:
-        raise ValueError(f"{path}:{lineno}: invalid ignore_paths entry {raw!r}")
-    norm = raw.strip("/")
-    if raw.startswith("/") or not norm or "\\" in norm or ".." in norm.split("/") or "." in norm.split("/"):
+def _normalize_relative_skill_path(
+    raw: Any,
+    path: Path,
+    lineno: int,
+    field_name: str,
+    *,
+    reject_dot_segments: bool = False,
+) -> str:
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or not raw.strip()
+        or raw.startswith("/")
+        or CONTROL_CHAR_RE.search(raw)
+    ):
         raise ValueError(
-            f"{path}:{lineno}: ignore_paths entry must be a relative POSIX path under skills/: {raw!r}"
+            f"{path}:{lineno}: {field_name} entry must be a relative POSIX path under skills/: {raw!r}"
         )
+    norm = raw[:-1] if raw.endswith("/") else raw
+    if not norm or "\\" in norm:
+        raise ValueError(
+            f"{path}:{lineno}: {field_name} entry must be a relative POSIX path under skills/: {raw!r}"
+        )
+    for part in norm.split("/"):
+        if part == "" or part in (".", "..") or (reject_dot_segments and part.startswith(".")):
+            raise ValueError(
+                f"{path}:{lineno}: {field_name} entry must be a relative POSIX path under skills/: {raw!r}"
+            )
     return norm
+
+
+def _normalize_ignore_path(raw: Any, path: Path, lineno: int) -> str:
+    return _normalize_relative_skill_path(
+        raw, path, lineno, "ignore_paths", reject_dot_segments=False
+    )
+
+
+def _normalize_include_path(raw: Any, path: Path, lineno: int) -> str:
+    return _normalize_relative_skill_path(
+        raw, path, lineno, "include_paths", reject_dot_segments=True
+    )
 
 
 def _resolve_skill_targets(raw: Any, path: Path, context: str) -> Tuple[str, ...]:
@@ -880,11 +914,62 @@ def load_skills_config(path: Path) -> SkillsConfig:
             idx += 1
         return items, idx
 
+    def parse_agent_skill_map(
+        start_idx: int,
+        parent_indent: int,
+        section_label: str,
+    ) -> Tuple[Dict[str, Tuple[str, ...]], int]:
+        mapping: Dict[str, Tuple[str, ...]] = {}
+        if start_idx >= len(lines) or lines[start_idx][1] <= parent_indent:
+            return mapping, start_idx
+        cur_idx = start_idx
+        agent_indent = lines[cur_idx][1]
+        while cur_idx < len(lines) and lines[cur_idx][1] >= agent_indent:
+            a_lineno, a_indent, a_text = lines[cur_idx]
+            if a_indent != agent_indent:
+                raise ValueError(
+                    f"{path}:{a_lineno}: unexpected indentation under {section_label!r}"
+                )
+            if ":" not in a_text or a_text.startswith("- "):
+                raise ValueError(
+                    f"{path}:{a_lineno}: expected '<agent>: ...' mapping under {section_label!r}"
+                )
+            ak_raw, av_raw = a_text.split(":", 1)
+            agent_key = _parse_yaml_scalar_typed(ak_raw.strip(), path, a_lineno)
+            if not isinstance(agent_key, str) or not agent_key:
+                raise ValueError(f"{path}:{a_lineno}: agent key must be a non-empty string")
+            if agent_key in mapping:
+                raise ValueError(
+                    f"{path}:{a_lineno}: duplicate agent entry {agent_key!r} under {section_label!r}"
+                )
+            av = av_raw.strip()
+            cur_idx += 1
+            if av:
+                raw_items = [
+                    (a_lineno, item_val)
+                    for item_val in _parse_inline_yaml_list(av, path, a_lineno)
+                ]
+            else:
+                raw_items, cur_idx = parse_block_list(cur_idx, min_indent=agent_indent + 1)
+                if not raw_items:
+                    raise ValueError(
+                        f"{path}:{a_lineno}: '{section_label}.{agent_key}' must be a list (use [] for empty)"
+                    )
+            validated_slugs = [
+                _validate_skill_slug(item_val, f"{path}:{item_lineno}: {section_label}.{agent_key}")
+                for item_lineno, item_val in raw_items
+            ]
+            mapping[agent_key] = tuple(dict.fromkeys(validated_slugs))
+        return mapping, cur_idx
+
     default_enabled = True
     ignore_dirs: List[str] = []
     ignore_paths: List[str] = []
+    include_paths: List[str] = []
     parsed_agents: Dict[str, Tuple[str, ...]] = {}
+    parsed_profiles: Dict[str, Dict[str, Tuple[str, ...]]] = {}
     raw_skills: Dict[str, Dict[str, Any]] = {}
+    seen_top_keys: set[str] = set()
 
     idx = 0
     while idx < len(lines):
@@ -895,6 +980,9 @@ def load_skills_config(path: Path) -> SkillsConfig:
             raise ValueError(f"{path}:{lineno}: expected 'key: value', got {text!r}")
         key_raw, val_raw = text.split(":", 1)
         key = str(_parse_yaml_scalar_typed(key_raw.strip(), path, lineno))
+        if key in seen_top_keys:
+            raise ValueError(f"{path}:{lineno}: duplicate top-level key {key!r}")
+        seen_top_keys.add(key)
         val = val_raw.strip()
 
         if key == "default_enabled":
@@ -918,45 +1006,81 @@ def load_skills_config(path: Path) -> SkillsConfig:
                 items, idx = parse_block_list(idx, min_indent=1)
                 for item_lineno, item_val in items:
                     target_list.append(normalizer(item_val, path, item_lineno))
+        elif key == "include_paths":
+            idx += 1
+            if val:
+                for item in _parse_inline_yaml_list(val, path, lineno):
+                    include_paths.append(_normalize_include_path(item, path, lineno))
+            else:
+                items, idx = parse_block_list(idx, min_indent=1)
+                if not items:
+                    raise ValueError(
+                        f"{path}:{lineno}: 'include_paths' must be a list (use [] for empty)"
+                    )
+                for item_lineno, item_val in items:
+                    include_paths.append(_normalize_include_path(item_val, path, item_lineno))
         elif key == "agents":
             idx += 1
             if val:
                 if val == "{}":
                     continue
                 raise ValueError(f"{path}:{lineno}: 'agents' must be a mapping")
-            if idx >= len(lines) or lines[idx][1] == 0:
+            if idx >= len(lines) or lines[idx][1] <= 0:
                 continue
-            agent_indent = lines[idx][1]
-            while idx < len(lines) and lines[idx][1] >= agent_indent:
-                a_lineno, a_indent, a_text = lines[idx]
-                if a_indent != agent_indent:
-                    raise ValueError(f"{path}:{a_lineno}: unexpected indentation under 'agents'")
-                if ":" not in a_text or a_text.startswith("- "):
-                    raise ValueError(f"{path}:{a_lineno}: expected '<agent>: ...' mapping under 'agents'")
-                ak_raw, av_raw = a_text.split(":", 1)
-                agent_key = _parse_yaml_scalar_typed(ak_raw.strip(), path, a_lineno)
-                if not isinstance(agent_key, str) or not agent_key:
-                    raise ValueError(f"{path}:{a_lineno}: agent key must be a non-empty string")
-                if agent_key in parsed_agents:
-                    raise ValueError(f"{path}:{a_lineno}: duplicate agent entry {agent_key!r} under 'agents'")
-                av = av_raw.strip()
+            parsed_agents, idx = parse_agent_skill_map(idx, parent_indent=0, section_label="agents")
+        elif key == "profile":
+            idx += 1
+            if val:
+                if val == "{}":
+                    continue
+                raise ValueError(f"{path}:{lineno}: 'profile' must be a mapping")
+            if idx >= len(lines) or lines[idx][1] <= 0:
+                raise ValueError(
+                    f"{path}:{lineno}: 'profile' must be a mapping (use {{}} for empty)"
+                )
+            profile_indent = lines[idx][1]
+            while idx < len(lines) and lines[idx][1] >= profile_indent:
+                p_lineno, p_indent, p_text = lines[idx]
+                if p_indent != profile_indent:
+                    raise ValueError(f"{path}:{p_lineno}: unexpected indentation under 'profile'")
+                if ":" not in p_text or p_text.startswith("- "):
+                    raise ValueError(
+                        f"{path}:{p_lineno}: expected '<profile>: ...' mapping under 'profile'"
+                    )
+                pk_raw, pv_raw = p_text.split(":", 1)
+                profile_name = _parse_yaml_scalar_typed(pk_raw.strip(), path, p_lineno)
+                if not isinstance(profile_name, str) or not AGENT_NAME_RE.match(profile_name):
+                    raise ValueError(
+                        f"{path}:{p_lineno}: invalid profile name {profile_name!r} "
+                        f"(must match {AGENT_NAME_RE.pattern})"
+                    )
+                if profile_name.lower() == "default":
+                    raise ValueError(
+                        f"{path}:{p_lineno}: profile name {profile_name!r} is reserved "
+                        "('default' is reserved for baseline agents: bindings)"
+                    )
+                if profile_name in parsed_profiles:
+                    raise ValueError(
+                        f"{path}:{p_lineno}: duplicate profile entry {profile_name!r} under 'profile'"
+                    )
+                pv = pv_raw.strip()
                 idx += 1
-                if av:
-                    raw_items = [
-                        (a_lineno, item_val)
-                        for item_val in _parse_inline_yaml_list(av, path, a_lineno)
-                    ]
-                else:
-                    raw_items, idx = parse_block_list(idx, min_indent=agent_indent + 1)
-                    if not raw_items:
+                if pv:
+                    if pv != "{}":
                         raise ValueError(
-                            f"{path}:{a_lineno}: 'agents.{agent_key}' must be a list (use [] for empty)"
+                            f"{path}:{p_lineno}: 'profile.{profile_name}' must be a mapping"
                         )
-                validated_slugs = [
-                    _validate_skill_slug(item_val, f"{path}:{item_lineno}: agents.{agent_key}")
-                    for item_lineno, item_val in raw_items
-                ]
-                parsed_agents[agent_key] = tuple(dict.fromkeys(validated_slugs))
+                    parsed_profiles[profile_name] = {}
+                    continue
+                if idx >= len(lines) or lines[idx][1] <= p_indent:
+                    raise ValueError(
+                        f"{path}:{p_lineno}: 'profile.{profile_name}' must be a mapping (use {{}} for empty)"
+                    )
+                parsed_profiles[profile_name], idx = parse_agent_skill_map(
+                    idx,
+                    parent_indent=p_indent,
+                    section_label=f"profile.{profile_name}",
+                )
         elif key == "skills":
             idx += 1
             if val:
@@ -1025,7 +1149,7 @@ def load_skills_config(path: Path) -> SkillsConfig:
         else:
             raise ValueError(
                 f"{path}:{lineno}: unknown top-level key {key!r} "
-                "(expected default_enabled, ignore_dirs, ignore_paths, agents, skills)"
+                "(expected default_enabled, ignore_dirs, ignore_paths, include_paths, agents, profile, skills)"
             )
 
     parsed_skills: Dict[str, SkillOverride] = {}
@@ -1060,6 +1184,8 @@ def load_skills_config(path: Path) -> SkillsConfig:
         ignore_paths=tuple(dict.fromkeys(ignore_paths)),
         agents=parsed_agents,
         skills=parsed_skills,
+        include_paths=tuple(dict.fromkeys(include_paths)),
+        profiles=parsed_profiles,
     )
 
 
@@ -1208,21 +1334,118 @@ def _collect_skill_files(skill_dir: Path, rel_source: str, warn_symlinks: bool =
     return tuple(collected)
 
 
+def _validate_skills_config_agents(
+    skills_cfg: SkillsConfig,
+    known_agent_names: set[str],
+    config_path: Path,
+) -> None:
+    unknown_agents = [name for name in skills_cfg.agents if name not in known_agent_names]
+    if unknown_agents:
+        raise ValueError(
+            f"Unknown agent(s) in {config_path}: {', '.join(unknown_agents)}"
+        )
+    for profile_name, profile_agents in sorted(skills_cfg.profiles.items()):
+        unknown_profile_agents = [
+            name for name in profile_agents if name not in known_agent_names
+        ]
+        if unknown_profile_agents:
+            raise ValueError(
+                f"Unknown agent(s) in {config_path} under 'profile.{profile_name}': "
+                f"{', '.join(unknown_profile_agents)}"
+            )
+
+
+def resolve_skills_profile(
+    skills_cfg: SkillsConfig,
+    raw_profile: Optional[str],
+) -> Tuple[SkillsConfig, str]:
+    if raw_profile is None or raw_profile == "default":
+        return skills_cfg, "default"
+    available = ", ".join(["default", *sorted(skills_cfg.profiles)])
+    if (
+        not isinstance(raw_profile, str)
+        or not AGENT_NAME_RE.match(raw_profile)
+        or raw_profile not in skills_cfg.profiles
+    ):
+        raise ValueError(f"Unknown skills profile {raw_profile!r} (available: {available})")
+    base_agents = dict(
+        skills_cfg.base_agents if skills_cfg.base_agents is not None else skills_cfg.agents
+    )
+    effective_agents = {**base_agents, **skills_cfg.profiles[raw_profile]}
+    effective_cfg = SkillsConfig(
+        default_enabled=skills_cfg.default_enabled,
+        ignore_dirs=skills_cfg.ignore_dirs,
+        ignore_paths=skills_cfg.ignore_paths,
+        agents=effective_agents,
+        skills=skills_cfg.skills,
+        include_paths=skills_cfg.include_paths,
+        profiles=skills_cfg.profiles,
+        base_agents=base_agents,
+    )
+    return effective_cfg, raw_profile
+
+
 def _walk_skill_roots(skill_dir: Path, skills_cfg: SkillsConfig) -> List[Path]:
     if not skill_dir.is_dir():
+        if skills_cfg.include_paths:
+            raise ValueError(f"Skills directory not found for include_paths: {skill_dir}")
         return []
-    prune_dirs = SKILL_PRUNE_DIRS | set(skills_cfg.ignore_dirs)
+    base_resolved = skill_dir.resolve()
+    user_ignore_dirs = set(skills_cfg.ignore_dirs)
+    prune_dirs = SKILL_PRUNE_DIRS | user_ignore_dirs
     ignore_paths = set(skills_cfg.ignore_paths)
+
+    ignored_ids: set[Tuple[int, int]] = set()
+    for ign in ignore_paths:
+        cur = skill_dir
+        skip = False
+        for part in ign.split("/"):
+            cur = cur / part
+            try:
+                if cur.is_symlink() or not cur.exists():
+                    skip = True
+                    break
+            except OSError:
+                skip = True
+                break
+        if skip:
+            continue
+        try:
+            res = cur.resolve()
+            st = cur.stat()
+        except OSError:
+            continue
+        if res.is_relative_to(base_resolved):
+            ignored_ids.add((st.st_dev, st.st_ino))
+
     roots: List[Path] = []
+    seen_ids: set[Tuple[int, int]] = set()
+
+    def record_root(candidate: Path) -> None:
+        st = candidate.stat()
+        fid = (st.st_dev, st.st_ino)
+        if fid in seen_ids:
+            return
+        seen_ids.add(fid)
+        roots.append(candidate)
 
     def walk(current: Path) -> None:
+        try:
+            current_res = current.resolve()
+            current_st = current.stat()
+        except OSError:
+            return
+        if not current_res.is_relative_to(base_resolved):
+            return
+        if (current_st.st_dev, current_st.st_ino) in ignored_ids:
+            return
         if current != skill_dir:
             rel = current.relative_to(skill_dir).as_posix()
             if rel in ignore_paths:
                 return
             skill_md = current / "SKILL.md"
             if skill_md.is_file() and not skill_md.is_symlink():
-                roots.append(current)
+                record_root(current)
                 return
 
         for child in sorted(current.iterdir(), key=lambda p: p.name):
@@ -1235,6 +1458,49 @@ def _walk_skill_roots(skill_dir: Path, skills_cfg: SkillsConfig) -> List[Path]:
             walk(child)
 
     walk(skill_dir)
+
+    for inc in skills_cfg.include_paths:
+        parts = inc.split("/")
+        cur = skill_dir
+        for i, part in enumerate(parts):
+            prefix = "/".join(parts[: i + 1])
+            if prefix in ignore_paths:
+                raise ValueError(
+                    f"include_paths entry {inc!r} conflicts with ignore_paths entry {prefix!r}"
+                )
+            if part in user_ignore_dirs:
+                raise ValueError(
+                    f"include_paths entry {inc!r} conflicts with ignore_dirs entry {part!r}"
+                )
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(
+                    f"include_paths entry {inc!r} must not traverse symlink {prefix!r} under skills/"
+                )
+            if not cur.exists() or not cur.is_dir():
+                raise ValueError(
+                    f"include_paths entry {inc!r} does not exist or is not a directory: "
+                    f"{prefix!r} under skills/"
+                )
+            cur_res = cur.resolve()
+            if not cur_res.is_relative_to(base_resolved):
+                raise ValueError(
+                    f"include_paths entry {inc!r} escapes skills/ directory at {prefix!r}"
+                )
+            cur_st = cur.stat()
+            if (cur_st.st_dev, cur_st.st_ino) in ignored_ids:
+                raise ValueError(
+                    f"include_paths entry {inc!r} resolves to an ignored path under skills/"
+                )
+            if i < len(parts) - 1:
+                skill_md = cur / "SKILL.md"
+                if skill_md.is_file() and not skill_md.is_symlink():
+                    raise ValueError(
+                        f"include_paths entry {inc!r} traverses inside existing skill {prefix!r}"
+                    )
+        walk(cur)
+
+    roots.sort(key=lambda p: p.relative_to(skill_dir).as_posix())
     return roots
 
 
@@ -1323,6 +1589,52 @@ def _discover_and_validate_skills(
                     f"for target bucket {bucket!r}: {prev_rel} and {cand.rel_source}"
                 )
             bucket_seen[lower_name] = (cand.installed_name, cand.rel_source)
+
+    baseline_agents = (
+        skills_cfg.base_agents if skills_cfg.base_agents is not None else skills_cfg.agents
+    )
+    for profile_name, prof_agents in sorted(skills_cfg.profiles.items()):
+        prof_refs: Dict[str, List[str]] = {}
+        for agent_name, skill_names in prof_agents.items():
+            for skill_name in skill_names:
+                prof_refs.setdefault(skill_name, []).append(agent_name)
+        for skill_name, agent_list in prof_refs.items():
+            matches = candidates_by_name.get(skill_name)
+            if not matches:
+                raise ValueError(
+                    f"Unknown skill {skill_name!r} referenced in profile {profile_name!r} "
+                    f"by agent(s): {', '.join(agent_list)}"
+                )
+            if all(match.enabled_override is False for match in matches):
+                raise ValueError(
+                    f"Skill {skill_name!r} referenced in profile {profile_name!r} "
+                    f"by agent(s) {', '.join(agent_list)} is disabled (enabled: false)"
+                )
+        sim_agents = {**baseline_agents, **prof_agents}
+        sim_referenced = {
+            skill_name for skill_names in sim_agents.values() for skill_name in skill_names
+        }
+        sim_seen_by_bucket: Dict[str, Dict[str, Tuple[str, str]]] = {
+            bucket: {} for bucket in SKILL_BUCKETS
+        }
+        for cand in candidates:
+            is_enabled = (cand.enabled_override is True) or (
+                cand.enabled_override is None
+                and (skills_cfg.default_enabled or cand.installed_name in sim_referenced)
+            )
+            if not is_enabled:
+                continue
+            lower_name = cand.installed_name.lower()
+            for bucket in cand.buckets:
+                bucket_seen = sim_seen_by_bucket[bucket]
+                if lower_name in bucket_seen:
+                    prev_name, prev_rel = bucket_seen[lower_name]
+                    raise ValueError(
+                        f"Duplicate skill name {cand.installed_name!r} (conflicts with {prev_name!r}) "
+                        f"in profile {profile_name!r} for target bucket {bucket!r}: "
+                        f"{prev_rel} and {cand.rel_source}"
+                    )
+                bucket_seen[lower_name] = (cand.installed_name, cand.rel_source)
 
     return candidates, referenced_by
 
@@ -1434,6 +1746,7 @@ def render_skills_index(
     skills_cfg: SkillsConfig,
     skill_dir: Path,
     skills_config_path: Path,
+    profile_name: Optional[str] = None,
 ) -> str:
     """Render deterministic Markdown catalog of all discovered skills."""
     total_count = len(entries)
@@ -1443,9 +1756,15 @@ def render_skills_index(
     claude_count = sum(1 for e in enabled_entries if "claude" in e.buckets)
     default_enabled_str = "true" if skills_cfg.default_enabled else "false"
     config_name = skills_config_path.name if skills_config_path else DEFAULT_SKILLS_CONFIG.name
+    active_profile = profile_name if profile_name else "default"
+    profile_flag = f" --profile {active_profile}" if active_profile != "default" else ""
+    profile_line = f"- **Profile:** `{active_profile}`"
+    if skills_cfg.profiles:
+        available = ", ".join(f"`{name}`" for name in ["default", *sorted(skills_cfg.profiles)])
+        profile_line += f" (available: {available})"
 
     lines = [
-        f"<!-- {MANAGED_TAG} — regenerate with ./setup-agents.py --skills-index -->",
+        f"<!-- {MANAGED_TAG} — regenerate with ./setup-agents.py{profile_flag} -->",
         "",
         "# AI Skills Index",
         "",
@@ -1454,8 +1773,12 @@ def render_skills_index(
             f"(shared: {shared_count}, claude: {claude_count}), "
             f"`default_enabled: {default_enabled_str}`"
         ),
-        f"- **Edit:** Configure enablement, targets, or `agents:` bindings in `{config_name}` (or run `/skills-index`).",
-        "- **Apply:** Preview with `./setup-agents.py --prune --dry-run`, then sync with `./setup-agents.py --prune`.",
+        profile_line,
+        f"- **Edit:** Configure enablement, targets, `agents:` bindings, or `profile:` overlays in `{config_name}`.",
+        (
+            f"- **Apply:** Preview with `./setup-agents.py{profile_flag} --prune --dry-run`, "
+            f"then sync with `./setup-agents.py{profile_flag} --prune`."
+        ),
     ]
 
     grouped: Dict[str, List[SkillCatalogEntry]] = {}
@@ -1492,7 +1815,7 @@ def resolve_skills_index_path(home: Path, skills_index_file: Optional[Path]) -> 
     return (
         DEFAULT_SKILLS_INDEX
         if home.resolve() == Path.home().resolve()
-        else home / "skills_index.md"
+        else home / "SKILLS-INDEX.md"
     )
 
 
@@ -3246,7 +3569,7 @@ def snapshot_mtimes(
             skills_cfg = SkillsConfig()
         try:
             roots = _walk_skill_roots(SKILL_SOURCES_DIR, skills_cfg)
-        except OSError:
+        except (OSError, ValueError):
             roots = []
         for root in roots:
             def walk_mtimes(current: Path) -> None:
@@ -3295,60 +3618,25 @@ def _finish_installer_summary(installer: Installer) -> int:
     return 1 if installer.conflicts else 0
 
 
-def run_skills_index(args: argparse.Namespace) -> int:
-    skills_cfg = load_skills_config(args.skills_config)
-    if AGENT_SOURCES_DIR.is_dir() and skills_cfg.agents:
-        agents = load_agents(AGENT_SOURCES_DIR)
-        if agents:
-            known_agent_names = {a.name for a in agents}
-            unknown_agents = [name for name in skills_cfg.agents if name not in known_agent_names]
-            if unknown_agents:
-                raise ValueError(
-                    f"Unknown agent(s) in {args.skills_config}: {', '.join(unknown_agents)}"
-                )
-    entries = discover_skill_catalog(SKILL_SOURCES_DIR, skills_cfg)
-    index_path = resolve_skills_index_path(args.home, args.skills_index_file)
-    rendered = render_skills_index(entries, skills_cfg, SKILL_SOURCES_DIR, args.skills_config)
-    enabled_count = sum(1 for e in entries if e.enabled)
-    print(f"Skills catalog: {len(entries)} discovered, {enabled_count} enabled ({SKILL_SOURCES_DIR})")
-
-    installer = Installer(
-        dry_run=args.dry_run,
-        check=args.check,
-        show_diff=args.diff,
-        force=args.force,
-        prune_unmanaged=args.prune_unmanaged,
-    )
-    print("\n[skills:index]")
-    installer.write(
-        index_path,
-        rendered,
-        note=f"{len(entries)} skills; {enabled_count} enabled",
-    )
-    return _finish_installer_summary(installer)
-
-
 def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
     agents = load_agents(AGENT_SOURCES_DIR)
     rules = load_rules(RULE_SOURCES_DIR)
     models_cfg = load_models_yaml(args.models) if not args.no_agents else {}
+    raw_profile = getattr(args, "profile", None)
     should_load_skills_cfg = (not args.no_skills) or (
         not args.no_agents and args.skills_config.is_file()
     )
-    if should_load_skills_cfg:
+    if should_load_skills_cfg or raw_profile is not None:
         skills_cfg = load_skills_config(args.skills_config)
-        skills = load_skills(SKILL_SOURCES_DIR, skills_cfg)
     else:
         skills_cfg = SkillsConfig()
-        skills = []
 
     known_agent_names = {a.name for a in agents}
-    if agents and skills_cfg.agents:
-        unknown_agents = [name for name in skills_cfg.agents if name not in known_agent_names]
-        if unknown_agents:
-            raise ValueError(
-                f"Unknown agent(s) in {args.skills_config}: {', '.join(unknown_agents)}"
-            )
+    if agents and (skills_cfg.agents or skills_cfg.profiles):
+        _validate_skills_config_agents(skills_cfg, known_agent_names, args.skills_config)
+
+    effective_cfg, active_profile = resolve_skills_profile(skills_cfg, raw_profile)
+    skills = load_skills(SKILL_SOURCES_DIR, effective_cfg) if should_load_skills_cfg else []
 
     for rule in rules:
         if rule.agents is not None:
@@ -3387,8 +3675,8 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
             for a in agents:
                 cx_spec = resolve_model_spec(models_cfg, "codex", a.name, args.models)
                 cx_skills = (
-                    resolve_agent_skills_for_harness(a.name, "codex", skills_cfg, skills)
-                    if skills_cfg is not None
+                    resolve_agent_skills_for_harness(a.name, "codex", effective_cfg, skills)
+                    if effective_cfg is not None
                     else None
                 )
                 render_codex_agent(
@@ -3399,7 +3687,7 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
                     local_subagents=cx_local if a.mode == "primary" else None,
                 )
 
-        perm_gaps = audit_permissions(agents, targets, skills_cfg=skills_cfg)
+        perm_gaps = audit_permissions(agents, targets, skills_cfg=effective_cfg)
         if args.strict_permissions and perm_gaps:
             for gap in perm_gaps:
                 print(f"  [perm-gap] {gap.target}/{gap.agent}: {gap.detail}", file=sys.stderr)
@@ -3422,9 +3710,11 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
                     file=sys.stderr,
                 )
 
-        if "claude" in targets and skills_cfg.agents:
+        if "claude" in targets and effective_cfg.agents:
             for a in agents:
-                claude_skills = resolve_agent_skills_for_harness(a.name, "claude", skills_cfg, skills)
+                claude_skills = resolve_agent_skills_for_harness(
+                    a.name, "claude", effective_cfg, skills
+                )
                 if claude_skills is not None and len(claude_skills) > 5:
                     print(
                         f"  [warn] claude/{a.name} has {len(claude_skills)} preloaded skills (>5 recommended)",
@@ -3437,11 +3727,12 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
             render_agy_rule(r)
 
     displayed_skill_count = 0 if args.no_skills else len(skills)
+    profile_suffix = f", profile={active_profile}" if active_profile != "default" else ""
     print(
         f"Sources: {len(agents)} agent(s) ({AGENT_SOURCES_DIR}), "
         f"{len(rules)} rule(s) ({RULE_SOURCES_DIR}), "
         f"{displayed_skill_count} skill(s) ({SKILL_SOURCES_DIR}), "
-        f"models ({args.models})"
+        f"models ({args.models}){profile_suffix}"
     )
     mode_tags = []
     if args.diff:
@@ -3476,7 +3767,7 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
             do_rules=not args.no_rules,
             prune=args.prune,
             agy_model_mode=args.agy_model_mode,
-            skills_cfg=skills_cfg,
+            skills_cfg=effective_cfg,
             resolved_skills=skills,
         )
 
@@ -3488,7 +3779,7 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
             installer=installer,
             prune=args.prune,
         )
-        catalog_entries = discover_skill_catalog(SKILL_SOURCES_DIR, skills_cfg)
+        catalog_entries = discover_skill_catalog(SKILL_SOURCES_DIR, effective_cfg)
         index_path = resolve_skills_index_path(args.home, args.skills_index_file)
         enabled_count = sum(1 for e in catalog_entries if e.enabled)
         print("\n[skills:index]")
@@ -3496,9 +3787,10 @@ def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
             index_path,
             render_skills_index(
                 catalog_entries,
-                skills_cfg,
+                effective_cfg,
                 SKILL_SOURCES_DIR,
                 args.skills_config,
+                profile_name=active_profile,
             ),
             note=f"{len(catalog_entries)} skills; {enabled_count} enabled",
         )
@@ -3528,15 +3820,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help=f"Path to optional skills.yaml (default: {DEFAULT_SKILLS_CONFIG}).",
     )
     parser.add_argument(
-        "--skills-index",
-        action="store_true",
-        help="Regenerate only skills_index.md from skills/* + skills.yaml and exit (skips agent/rule/skill installs).",
+        "--profile",
+        default=None,
+        help="Named skills profile from skills.yaml 'profile:' to overlay onto 'agents:' (default: baseline 'agents:').",
     )
     parser.add_argument(
         "--skills-index-file",
         type=Path,
         default=None,
-        help=f"Output path for skills_index.md (default: {DEFAULT_SKILLS_INDEX} when --home is $HOME, else <home>/skills_index.md).",
+        help=f"Output path for SKILLS-INDEX.md (default: {DEFAULT_SKILLS_INDEX} when --home is $HOME, else <home>/SKILLS-INDEX.md).",
     )
     parser.add_argument(
         "--agy-model-mode",
@@ -3613,17 +3905,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.watch and (args.check or args.diff or args.skills_index):
-        parser.error("--watch cannot be combined with --check, --diff, or --skills-index")
-    if args.skills_index and (args.strict_permissions or args.audit_permissions):
-        parser.error("--skills-index cannot be combined with --strict-permissions or --audit-permissions")
-
-    if args.skills_index:
-        try:
-            return run_skills_index(args)
-        except (FileNotFoundError, ValueError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
+    if args.watch and (args.check or args.diff):
+        parser.error("--watch cannot be combined with --check or --diff")
 
     try:
         targets = parse_targets(args.targets)

@@ -605,7 +605,7 @@ class SkillsTests(unittest.TestCase):
 
     def test_opencode_primary_allowlist_and_isolation(self) -> None:
         skills_root = self.root / "skills"
-        _make_skill(skills_root, "skills-index", "skills-index")
+        _make_skill(skills_root, "slash-helper", "slash-helper")
         _make_skill(skills_root, "pack/orig-helper", "orig-helper")
         _make_skill(skills_root, "pack/claude-only", "claude-only")
         _make_skill(skills_root, "pack/default-only", "default-only")
@@ -618,14 +618,14 @@ class SkillsTests(unittest.TestCase):
                 "sub": ("bound",),
             },
             skills={
-                "skills-index": setup_agents.SkillOverride(enabled=True),
+                "slash-helper": setup_agents.SkillOverride(enabled=True),
                 "pack/orig-helper": setup_agents.SkillOverride(enabled=True, name="renamed-helper"),
                 "pack/claude-only": setup_agents.SkillOverride(enabled=True, targets=("claude",)),
             },
         )
         resolved = setup_agents.load_skills(skills_root, cfg)
 
-        # resolve_agent_skills_for_harness must NOT leak skills-index to any harness
+        # resolve_agent_skills_for_harness must NOT leak slash-helper to any harness
         for harness in ("claude", "codex", "antigravity", "opencode"):
             self.assertEqual(
                 setup_agents.resolve_agent_skills_for_harness("orch", harness, cfg, resolved),
@@ -663,14 +663,14 @@ class SkillsTests(unittest.TestCase):
         sub_text = (home / ".config" / "opencode" / "agents" / "sub.md").read_text(encoding="utf-8")
 
         self.assertIn('resource: "bound", effect: allow', orch_text)
-        self.assertIn('resource: "skills-index", effect: allow', orch_text)
+        self.assertIn('resource: "slash-helper", effect: allow', orch_text)
         self.assertIn('resource: "renamed-helper", effect: allow', orch_text)
         self.assertNotIn("claude-only", orch_text)
         self.assertNotIn("default-only", orch_text)
 
         self.assertNotIn("action: skill", free_text)
         self.assertIn('resource: "bound", effect: allow', sub_text)
-        self.assertNotIn("skills-index", sub_text)
+        self.assertNotIn("slash-helper", sub_text)
         self.assertNotIn("renamed-helper", sub_text)
 
     def test_unknown_key_conflict_and_case_collision_in_both_loaders(self) -> None:
@@ -789,32 +789,45 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(actual_symlinks, [])
         self.assertEqual(actual_dirs, [])
 
-    def test_run_skills_index_rejects_unknown_agent(self) -> None:
+    def test_run_sync_rejects_unknown_agent(self) -> None:
         agent_dir = self.root / "agents"
         _write_text(
             agent_dir / "real.md",
             '---\ndescription: "R"\nmode: primary\npermissions: []\n---\nBody\n',
         )
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
         skills_root = self.root / "skills"
         _make_skill(skills_root, "demo", "demo")
+        models_path = _write_text(self.root / "models.yaml", "agents:\n  opencode:\n    real: m1\n")
         skills_cfg_path = _write_text(
             self.root / "skills.yaml",
             "default_enabled: false\nagents:\n  ghost: [demo]\n",
         )
         args = argparse.Namespace(
+            models=models_path,
             skills_config=skills_cfg_path,
-            home=self.root / "home",
+            profile=None,
             skills_index_file=None,
+            agy_model_mode="tier",
+            home=self.root / "home",
             dry_run=True,
             check=False,
             diff=False,
             force=False,
+            prune=False,
             prune_unmanaged=False,
+            no_agents=False,
+            no_rules=False,
+            no_skills=False,
+            audit_permissions=False,
+            strict_permissions=False,
         )
         with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
              mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
             with self.assertRaises(ValueError):
-                setup_agents.run_skills_index(args)
+                setup_agents.run_sync(args, setup_agents.ALL_TARGETS)
 
 
 class AntigravityLocalDiscoveryTests(unittest.TestCase):
@@ -1065,31 +1078,17 @@ class CliSmokeTests(unittest.TestCase):
             self.assertEqual(list(home.iterdir()), [])
             self.assertIn("[perm-gap]", strict.stderr)
 
-            bad_combo = subprocess.run(
+            removed_flag = subprocess.run(
                 [
                     sys.executable,
                     str(SCRIPT_PATH),
                     "--home", str(home),
                     "--skills-index",
-                    "--strict-permissions",
                 ],
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(bad_combo.returncode, 2)
-
-            bad_audit_combo = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT_PATH),
-                    "--home", str(home),
-                    "--skills-index",
-                    "--audit-permissions",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(bad_audit_combo.returncode, 2)
+            self.assertEqual(removed_flag.returncode, 2)
 
             sync = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "--home", str(home)],
@@ -1166,7 +1165,7 @@ class CliSmokeTests(unittest.TestCase):
                 self.assertIn(expected_rule, claude_rules)
 
             self.assertTrue((home / "agy-default.zsh").is_file())
-            self.assertTrue((home / "skills_index.md").is_file())
+            self.assertTrue((home / "SKILLS-INDEX.md").is_file())
 
             check = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "--home", str(home), "--check"],
@@ -2106,7 +2105,7 @@ class RenameRegressionTests(unittest.TestCase):
             "*agent-setup/setup-agents.py",
             "*agent-setup/models.yaml",
             "*agent-setup/agy-default.zsh",
-            "*agent-setup/skills_index.md",
+            "*agent-setup/SKILLS-INDEX.md",
             "*agent-setup/skills/*",
         }
         agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
@@ -2148,10 +2147,10 @@ class RenameRegressionTests(unittest.TestCase):
                 ),
             )
             for skill_dir in (
-                home / ".agents" / "skills" / "skills-index",
-                home / ".claude" / "skills" / "skills-index",
+                home / ".agents" / "skills" / "humanizer",
+                home / ".claude" / "skills" / "humanizer",
             ):
-                _write_text(skill_dir / "SKILL.md", "---\nname: skills-index\n---\nOld ~/ai-agents/\n")
+                _write_text(skill_dir / "SKILL.md", "---\nname: humanizer\n---\nOld ~/ai-agents/\n")
                 _write_text(
                     skill_dir / setup_agents.SKILL_MARKER_FILE,
                     f'{{"managed_by": "{setup_agents.MANAGED_TAG}"}}\n',
@@ -2187,12 +2186,568 @@ class RenameRegressionTests(unittest.TestCase):
             self.assertNotIn("*ai-agents/", oc_impl)
 
             for skill_md in (
-                home / ".agents" / "skills" / "skills-index" / "SKILL.md",
-                home / ".claude" / "skills" / "skills-index" / "SKILL.md",
+                home / ".agents" / "skills" / "humanizer" / "SKILL.md",
+                home / ".claude" / "skills" / "humanizer" / "SKILL.md",
             ):
                 skill_text = skill_md.read_text(encoding="utf-8")
-                self.assertIn("~/agent-setup/setup-agents.py", skill_text)
+                self.assertIn("name: humanizer", skill_text)
                 self.assertNotIn("~/ai-agents/", skill_text)
+
+
+class SkillsProfileAndIncludePathsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_agent(self, agent_dir: Path, name: str, mode: str = "subagent") -> None:
+        _write_text(
+            agent_dir / f"{name}.md",
+            f'---\ndescription: "{name}"\nmode: {mode}\npermissions: []\n---\nBody\n',
+        )
+
+    def _make_models(self, path: Path, agent_names) -> Path:
+        lines = ["agents:"]
+        for harness, model in (
+            ("opencode", "anthropic/claude-sonnet-4#high"),
+            ("claude", "claude-sonnet-4"),
+            ("codex", "gpt-5#high"),
+            ("antigravity", "google-ai/gemini-2.5-pro#high"),
+        ):
+            lines.append(f"  {harness}:")
+            for name in agent_names:
+                lines.append(f"    {name}: {model}")
+        return _write_text(path, "\n".join(lines) + "\n")
+
+    def test_skills_index_non_default_profile_header_and_apply_hints(self) -> None:
+        agent_dir = self.root / "agents"
+        self._make_agent(agent_dir, "orchestrator", mode="primary")
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "alpha", "alpha")
+        _make_skill(skills_root, "beta", "beta")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            (
+                "default_enabled: false\n"
+                "agents:\n"
+                "  orchestrator: [alpha]\n"
+                "profile:\n"
+                "  focus:\n"
+                "    orchestrator: [beta]\n"
+            ),
+        )
+        home = self.root / "home"
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root), \
+             contextlib.redirect_stdout(io.StringIO()) as stdout:
+            rc = setup_agents.main(
+                [
+                    "--home", str(home),
+                    "--skills-config", str(cfg_path),
+                    "--no-agents",
+                    "--no-rules",
+                    "--profile", "focus",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("profile=focus", stdout.getvalue())
+        index_path = home / "SKILLS-INDEX.md"
+        self.assertTrue(index_path.is_file())
+        self.assertFalse((home / "skills_index.md").exists())
+        text = index_path.read_text(encoding="utf-8")
+        first_line = text.splitlines()[0]
+        self.assertIn(setup_agents.MANAGED_TAG, first_line)
+        self.assertIn("regenerate with ./setup-agents.py --profile focus", first_line)
+        self.assertNotIn("--skills-index", first_line)
+        self.assertIn("- **Profile:** `focus` (available: `default`, `focus`)", text)
+        self.assertIn("./setup-agents.py --profile focus --prune --dry-run", text)
+        self.assertIn("./setup-agents.py --profile focus --prune`", text)
+
+    def test_include_paths_symlinked_skill_dir_ancestor_and_dedup(self) -> None:
+        real_skills = self.root / "real-skills"
+        _make_skill(real_skills, "custom/alpha", "alpha")
+        _make_skill(real_skills, "repo/plugins/tf/skills/zeta", "zeta")
+        _make_skill(real_skills, "repo/plugins/tf/skills/beta", "beta")
+        sym_skills = self.root / "sym-skills"
+        os.symlink(real_skills, sym_skills)
+        cfg = setup_agents.SkillsConfig(
+            include_paths=(
+                "repo/plugins/tf/skills",
+                "custom/alpha",
+                "repo/plugins/tf/skills/beta",
+            )
+        )
+        roots = setup_agents._walk_skill_roots(sym_skills, cfg)
+        rels = [r.relative_to(sym_skills).as_posix() for r in roots]
+        self.assertEqual(
+            rels,
+            [
+                "custom/alpha",
+                "repo/plugins/tf/skills/beta",
+                "repo/plugins/tf/skills/zeta",
+            ],
+        )
+
+    def test_include_paths_invalid_syntax_rejected(self) -> None:
+        cfg_file = Path("skills.yaml")
+        bad_paths = [
+            "/etc",
+            "a\\b",
+            "a//b",
+            "a/b//",
+            ".",
+            "..",
+            "a/../b",
+            "a/./b",
+            "repo/.git",
+            "repo/.hidden/skills",
+            "a\nb",
+            "a\x00b",
+            "   ",
+            "/",
+            "",
+        ]
+        for bad in bad_paths:
+            with self.subTest(raw=bad):
+                with self.assertRaises(ValueError):
+                    setup_agents._normalize_include_path(bad, cfg_file, 1)
+
+    def test_include_paths_conflicts_and_filesystem_guards(self) -> None:
+        # Missing skills root with include_paths vs without
+        missing_root = self.root / "missing-skills"
+        self.assertEqual(setup_agents._walk_skill_roots(missing_root, setup_agents.SkillsConfig()), [])
+        with self.assertRaises(ValueError) as ctx:
+            setup_agents._walk_skill_roots(
+                missing_root,
+                setup_agents.SkillsConfig(include_paths=("repo/plugins/tf/skills",)),
+            )
+        self.assertIn("include_paths", str(ctx.exception))
+
+        skills = self.root / "skills"
+        _make_skill(skills, "repo/plugins/tf/skills/mod", "mod")
+        _make_skill(skills, "parent-skill", "parent-skill")
+        _make_skill(skills, "parent-skill/nested/child", "child")
+        _write_text(skills / "regular_file", "not a dir")
+        outside = self.root / "outside"
+        _make_skill(outside, "ext", "ext")
+        os.symlink(outside, skills / "leaf_link")
+        os.symlink(outside, skills / "repo/plugins/mid_link")
+
+        # Built-in SKILL_PRUNE_DIRS ("plugins") allowed on prefix
+        ok_roots = setup_agents._walk_skill_roots(
+            skills,
+            setup_agents.SkillsConfig(include_paths=("repo/plugins/tf/skills",)),
+        )
+        self.assertIn(
+            "repo/plugins/tf/skills/mod",
+            [r.relative_to(skills).as_posix() for r in ok_roots],
+        )
+
+        cases = [
+            ("ignore_paths exact", setup_agents.SkillsConfig(ignore_paths=("repo/plugins/tf/skills",), include_paths=("repo/plugins/tf/skills",))),
+            ("ignore_paths ancestor", setup_agents.SkillsConfig(ignore_paths=("repo/plugins",), include_paths=("repo/plugins/tf/skills",))),
+            ("ignore_dirs conflict", setup_agents.SkillsConfig(ignore_dirs=("plugins",), include_paths=("repo/plugins/tf/skills",))),
+            ("intermediate regular file", setup_agents.SkillsConfig(include_paths=("regular_file/sub",))),
+            ("component symlink", setup_agents.SkillsConfig(include_paths=("repo/plugins/mid_link/ext",))),
+            ("leaf symlink", setup_agents.SkillsConfig(include_paths=("leaf_link",))),
+            ("intermediate ancestor SKILL.md", setup_agents.SkillsConfig(include_paths=("parent-skill/nested",))),
+            ("missing target under existing root", setup_agents.SkillsConfig(include_paths=("repo/plugins/missing",))),
+        ]
+        for label, cfg in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError) as err:
+                    setup_agents._walk_skill_roots(skills, cfg)
+                self.assertIn("include_paths", str(err.exception))
+
+        # Case-variant ignore_paths conflict on case-insensitive filesystems
+        variant = skills / "REPO/plugins/tf/skills"
+        if variant.exists() and os.path.samefile(variant, skills / "repo/plugins/tf/skills"):
+            with self.assertRaises(ValueError) as err:
+                setup_agents._walk_skill_roots(
+                    skills,
+                    setup_agents.SkillsConfig(
+                        ignore_paths=("REPO/plugins/tf/skills",),
+                        include_paths=("repo/plugins/tf/skills",),
+                    ),
+                )
+            self.assertIn("include_paths", str(err.exception))
+
+    def test_skill_slug_and_profile_name_validation(self) -> None:
+        # Trailing newline rejected in skills.yaml and SKILL.md
+        bad_slug_cfg = _write_text(
+            self.root / "bad_slug.yaml",
+            'agents:\n  orchestrator:\n    - "foo\\n"\n',
+        )
+        with self.assertRaises(ValueError):
+            setup_agents.load_skills_config(bad_slug_cfg)
+
+        skills = self.root / "skills"
+        _write_text(
+            skills / "bad" / "SKILL.md",
+            '---\nname: "foo\\n"\ndescription: bad\n---\nBody\n',
+        )
+        with self.assertRaises(ValueError):
+            setup_agents._discover_and_validate_skills(skills, setup_agents.SkillsConfig())
+
+        # Mixed-case skill slug allowed in profile
+        mixed_cfg = _write_text(
+            self.root / "mixed.yaml",
+            "default_enabled: false\nprofile:\n  focus:\n    orchestrator: [Alpha]\n",
+        )
+        parsed = setup_agents.load_skills_config(mixed_cfg)
+        self.assertEqual(parsed.profiles, {"focus": {"orchestrator": ("Alpha",)}})
+
+        # Invalid profile names rejected
+        for bad_name in ('default', 'Default', 'DEFAULT', 'Upper', '"../x"', '"a b"', 'true', 'null'):
+            with self.subTest(profile_name=bad_name):
+                bad_cfg = _write_text(
+                    self.root / "bad_prof.yaml",
+                    f"profile:\n  {bad_name}: {{}}\n",
+                )
+                with self.assertRaises(ValueError):
+                    setup_agents.load_skills_config(bad_cfg)
+
+    def test_load_skills_config_strictness(self) -> None:
+        invalid_docs = {
+            "dup_top_key": "default_enabled: false\ndefault_enabled: true\n",
+            "bare_profile": "profile:\n",
+            "bare_nested_profile": "profile:\n  p:\n  q: {}\n",
+            "bare_profile_agent": "profile:\n  p:\n    advisor:\n",
+            "bare_include_paths": "include_paths:\n",
+        }
+        for label, body in invalid_docs.items():
+            with self.subTest(doc=label):
+                cfg_path = _write_text(self.root / f"{label}.yaml", body)
+                with self.assertRaises(ValueError):
+                    setup_agents.load_skills_config(cfg_path)
+
+        cfg_empty = setup_agents.load_skills_config(
+            _write_text(self.root / "valid_empty_prof.yaml", "profile: {}\n")
+        )
+        self.assertEqual(cfg_empty.profiles, {})
+
+        cfg_nested = setup_agents.load_skills_config(
+            _write_text(
+                self.root / "valid_nested.yaml",
+                "profile:\n  empty: {}\n  p:\n    explorer: []\n",
+            )
+        )
+        self.assertEqual(cfg_nested.profiles, {"empty": {}, "p": {"explorer": ()}})
+
+    def test_empty_baseline_agents_validates_profile_agents_in_sync(self) -> None:
+        agent_dir = self.root / "agents"
+        self._make_agent(agent_dir, "orchestrator", mode="primary")
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        models_path = self._make_models(self.root / "models.yaml", ("orchestrator",))
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "s1", "s1")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            "default_enabled: false\nagents: {}\nprofile:\n  p:\n    ghost: [s1]\n",
+        )
+        home = self.root / "home"
+        sync_args = argparse.Namespace(
+            models=models_path,
+            skills_config=cfg_path,
+            profile=None,
+            skills_index_file=None,
+            agy_model_mode="tier",
+            home=home,
+            dry_run=True,
+            check=False,
+            diff=False,
+            force=False,
+            prune=False,
+            prune_unmanaged=False,
+            no_agents=False,
+            no_rules=False,
+            no_skills=False,
+            audit_permissions=False,
+            strict_permissions=False,
+        )
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
+            with self.assertRaises(ValueError) as sync_err:
+                setup_agents.run_sync(sync_args, setup_agents.ALL_TARGETS)
+            self.assertIn("profile.p", str(sync_err.exception))
+
+    def test_profile_cli_edge_cases_and_g3_no_load_skills(self) -> None:
+        agent_dir = self.root / "agents"
+        self._make_agent(agent_dir, "orchestrator", mode="primary")
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        models_path = self._make_models(self.root / "models.yaml", ("orchestrator",))
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "s1", "s1")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            "default_enabled: false\nagents:\n  orchestrator: [s1]\nprofile:\n  work:\n    orchestrator: []\n",
+        )
+        home = self.root / "home"
+
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
+            # run_sync backward compatibility without profile attr
+            compat_ns = argparse.Namespace(
+                models=models_path,
+                skills_config=cfg_path,
+                skills_index_file=None,
+                agy_model_mode="tier",
+                home=home,
+                dry_run=True,
+                check=False,
+                diff=False,
+                force=False,
+                prune=False,
+                prune_unmanaged=False,
+                no_agents=True,
+                no_rules=True,
+                no_skills=False,
+                audit_permissions=False,
+                strict_permissions=False,
+            )
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(setup_agents.run_sync(compat_ns, setup_agents.ALL_TARGETS), 0)
+            self.assertNotIn("profile=", out.getvalue())
+
+            # Removed --skills-index standalone flag exits 2 (argparse error)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as sys_err:
+                setup_agents.main(["--home", str(home), "--skills-index"])
+            self.assertEqual(sys_err.exception.code, 2)
+
+            # Invalid profile flags exit 1
+            for bad_profile in ("bogus", "", "   ", " work ", "Default"):
+                with self.subTest(bad_profile=bad_profile), \
+                     contextlib.redirect_stderr(io.StringIO()):
+                    rc = setup_agents.main(
+                        [
+                            "--home", str(home),
+                            "--skills-config", str(cfg_path),
+                            "--no-agents",
+                            "--no-rules",
+                            "--dry-run",
+                            "--profile", bad_profile,
+                        ]
+                    )
+                    self.assertEqual(rc, 1)
+
+            # G3: --no-skills --no-agents --profile bogus exits 1
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc_bad = setup_agents.main(
+                    [
+                        "--home", str(home),
+                        "--models", str(models_path),
+                        "--skills-config", str(cfg_path),
+                        "--no-skills",
+                        "--no-agents",
+                        "--profile", "bogus",
+                    ]
+                )
+            self.assertEqual(rc_bad, 1)
+
+            # G3: --no-skills --no-agents --profile work succeeds without calling load_skills
+            with mock.patch.object(setup_agents, "load_skills") as mock_load_skills, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                rc_ok = setup_agents.main(
+                    [
+                        "--home", str(home),
+                        "--models", str(models_path),
+                        "--skills-config", str(cfg_path),
+                        "--no-skills",
+                        "--no-agents",
+                        "--profile", "work",
+                    ]
+                )
+            self.assertEqual(rc_ok, 0)
+            mock_load_skills.assert_not_called()
+
+    def test_inactive_profile_validation_and_g2_isolation(self) -> None:
+        skills = self.root / "skills"
+        _make_skill(skills, "alpha", "alpha")
+        _make_skill(skills, "beta", "beta")
+        _make_skill(skills, "gamma_lower", "gamma")
+        _make_skill(skills, "gamma_upper", "Gamma")
+        _make_skill(skills, "disabled_s", "disabled-s")
+
+        # Inactive profile referencing unknown skill
+        with self.assertRaises(ValueError):
+            setup_agents._discover_and_validate_skills(
+                skills,
+                setup_agents.SkillsConfig(
+                    default_enabled=False,
+                    agents={"orchestrator": ("alpha",)},
+                    profiles={"bad": {"orchestrator": ("missing",)}},
+                ),
+            )
+
+        # Inactive profile referencing disabled skill
+        with self.assertRaises(ValueError):
+            setup_agents._discover_and_validate_skills(
+                skills,
+                setup_agents.SkillsConfig(
+                    default_enabled=False,
+                    agents={"orchestrator": ("alpha",)},
+                    skills={"disabled-s": setup_agents.SkillOverride(enabled=False)},
+                    profiles={"bad": {"orchestrator": ("disabled-s",)}},
+                ),
+            )
+
+        # Inactive profile with duplicate-slug collision against baseline
+        with self.assertRaises(ValueError):
+            setup_agents._discover_and_validate_skills(
+                skills,
+                setup_agents.SkillsConfig(
+                    default_enabled=False,
+                    agents={"orchestrator": ("gamma",)},
+                    profiles={"bad": {"advisor": ("Gamma",)}},
+                ),
+            )
+
+        # G2: mutually exclusive profiles p1 and p2 overriding different agents
+        # collide only with each other, NOT with baseline -> p1 active succeeds
+        g2_cfg = setup_agents.SkillsConfig(
+            default_enabled=False,
+            agents={"orchestrator": ("alpha",), "advisor": ("beta",)},
+            profiles={
+                "p1": {"orchestrator": ("gamma",)},
+                "p2": {"advisor": ("Gamma",)},
+            },
+        )
+        eff_p1, active = setup_agents.resolve_skills_profile(g2_cfg, "p1")
+        self.assertEqual(active, "p1")
+        self.assertEqual(eff_p1.base_agents, {"orchestrator": ("alpha",), "advisor": ("beta",)})
+        _cands, refs = setup_agents._discover_and_validate_skills(skills, eff_p1)
+        self.assertIn("gamma", refs)
+        self.assertNotIn("Gamma", refs)
+
+    def test_profile_override_preserves_opencode_deny_and_audits_effective_cfg(self) -> None:
+        agent_dir = self.root / "agents"
+        self._make_agent(agent_dir, "orchestrator", mode="primary")
+        self._make_agent(agent_dir, "explorer", mode="subagent")
+        self._make_agent(agent_dir, "implementer-simple", mode="subagent")
+        self._make_agent(agent_dir, "advisor", mode="subagent")
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        models_path = self._make_models(
+            self.root / "models.yaml",
+            ("orchestrator", "explorer", "implementer-simple", "advisor"),
+        )
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "alpha", "alpha")
+        _make_skill(skills_root, "beta", "beta")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            (
+                "default_enabled: false\n"
+                "agents:\n"
+                "  orchestrator: [alpha]\n"
+                "  explorer: []\n"
+                "  implementer-simple: []\n"
+                "  advisor: []\n"
+                "profile:\n"
+                "  adv:\n"
+                "    advisor: [beta]\n"
+            ),
+        )
+        home = self.root / "home"
+        captured_cfg = []
+        orig_audit = setup_agents.audit_permissions
+
+        def spy_audit(agents, targets, skills_cfg=None):
+            captured_cfg.append(skills_cfg)
+            return orig_audit(agents, targets, skills_cfg=skills_cfg)
+
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root), \
+             mock.patch.object(setup_agents, "audit_permissions", side_effect=spy_audit), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            rc = setup_agents.main(
+                [
+                    "--home", str(home),
+                    "--models", str(models_path),
+                    "--skills-config", str(cfg_path),
+                    "--targets", "opencode",
+                    "--profile", "adv",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured_cfg), 1)
+        self.assertEqual(captured_cfg[0].agents["advisor"], ("beta",))
+        for role in ("explorer", "implementer-simple"):
+            text = (home / ".config" / "opencode" / "agents" / f"{role}.md").read_text(encoding="utf-8")
+            self.assertIn('{ action: skill, resource: "*", effect: deny }', text)
+        adv_text = (home / ".config" / "opencode" / "agents" / "advisor.md").read_text(encoding="utf-8")
+        self.assertIn('{ action: skill, resource: "beta", effect: allow }', adv_text)
+
+    def test_profile_switching_with_prune_and_check(self) -> None:
+        agent_dir = self.root / "agents"
+        self._make_agent(agent_dir, "orchestrator", mode="primary")
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        models_path = self._make_models(self.root / "models.yaml", ("orchestrator",))
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "base_s", "base-s")
+        _make_skill(skills_root, "p1_s", "p1-s")
+        _make_skill(skills_root, "p2_s", "p2-s")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            (
+                "default_enabled: false\n"
+                "agents:\n"
+                "  orchestrator: [base-s]\n"
+                "profile:\n"
+                "  p1:\n"
+                "    orchestrator: [p1-s]\n"
+                "  p2:\n"
+                "    orchestrator: [p2-s]\n"
+            ),
+        )
+        home = self.root / "home"
+        shared_skills = home / ".agents" / "skills"
+        with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
+             mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            for prof, expected, absent in (
+                ("p1", "p1-s", ("base-s", "p2-s")),
+                ("p2", "p2-s", ("base-s", "p1-s")),
+                ("default", "base-s", ("p1-s", "p2-s")),
+            ):
+                base_cmd = [
+                    "--home", str(home),
+                    "--models", str(models_path),
+                    "--skills-config", str(cfg_path),
+                    "--profile", prof,
+                ]
+                self.assertEqual(setup_agents.main(base_cmd + ["--prune"]), 0)
+                self.assertEqual(setup_agents.main(base_cmd + ["--check"]), 0)
+                self.assertTrue((shared_skills / expected).is_dir())
+                for removed in absent:
+                    self.assertFalse((shared_skills / removed).exists())
+
+    def test_snapshot_mtimes_survives_broken_include_paths(self) -> None:
+        skills_root = self.root / "skills"
+        _make_skill(skills_root, "alpha", "alpha")
+        cfg_path = _write_text(
+            self.root / "skills.yaml",
+            "include_paths:\n  - missing/subtree\n",
+        )
+        models_path = self.root / "models.yaml"
+        _write_text(models_path, "agents: {}\n")
+        with mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
+            snap = setup_agents.snapshot_mtimes(models_path, cfg_path)
+        self.assertIsInstance(snap, dict)
 
 
 if __name__ == "__main__":
