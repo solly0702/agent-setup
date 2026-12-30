@@ -83,11 +83,16 @@ files are fine; if a present file is unreadable, stop and ask the user.
 7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `agent-routing` (stricter project instruction
    files override the default): never commit directly to the default branch (`main`/`master`/`origin/HEAD`);
    create a short descriptive task branch after pre-write approval and before the first edit (passing `Branch`
-   in Git handoffs, or stopping with a single-line `git switch -c <branch>` command if sandboxed), commit locally
+   in Git handoffs; if sandboxed, use stage-scoped user-mediated sandbox elevation per `agent-routing`, or stop
+   as `blocked` with a single-line `git switch -c <branch>` command if unavailable or declined), commit locally
    only after staged-scope verification, zero-print secret scan, fresh exit-0 checks, and (on `Complex` tasks)
    mandatory `advisor` diff review (`GO`/resolved), run pre-approved push/draft-PR steps only when every Commit
-   and PR gate check passes (stopping at the draft PR), and wait for explicit user approval before `gh pr ready`,
-   `gh pr merge`, non-draft `gh pr create`, or any unapproved push.
+   and PR gate check passes (using stage-scoped user-mediated sandbox elevation only for the exact canonical
+   standalone Git/GitHub commands in `agent-routing`, stopping as `partial` if unavailable or declined, and
+   stopping at the draft PR), report `Final status: complete` only when the Commit and PR gate completion
+   contract in `agent-routing` is satisfied, show optional `gh pr ready` (approval required) when a draft PR
+   is created or updated, and wait for explicit user approval before `gh pr ready`, `gh pr merge`, non-draft
+   `gh pr create`, or any unapproved push.
 
 ## output
 Deliver the labeled final report per Phase 6 of `orchestrator-workflow`.
@@ -99,5 +104,6 @@ Deliver the labeled final report per Phase 6 of `orchestrator-workflow`.
 - Outer-loop `NO-GO`: follow Outer loop in `orchestrator-workflow` (at most one targeted `explorer` +
   `advisor` re-run for evidence gaps; a second failure or unmitigated `NO-GO` stops and reports
   to the user). Protected files remain in force regardless of override.
-- Budget exhausted or blocked: stop without destructive Git operations and report status as
-  `partial` or `blocked` with concrete next options.
+- Budget exhausted, sandbox/remote fallback, or any non-opt-out stop before draft PR: stop without
+  destructive Git operations and report status as `partial` or `blocked` (never `complete`) with sanitized
+  failure classes only (never raw Git/GitHub stderr, URLs, or config paths) and concrete next options.
