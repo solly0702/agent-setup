@@ -3,6 +3,13 @@
 
 default_enabled: false
 
+ignore_paths:
+  - ECC/docs
+  - ECC/pi/core/skills
+
+include_paths:
+  - hashicorp-agent-skills/plugins/terraform/skills
+
 agents:
   orchestrator:
     - grilling
@@ -20,6 +27,50 @@ agents:
   advisor:
     - codebase-design
     - migration
+
+profile:
+  terraform:
+    explorer: []
+    implementer-complex:
+      - surgical-patch
+      - safe-refactor
+      - terraform-style-guide
+      - terraform-test
+      - refactor-module
+    advisor:
+      - codebase-design
+      - migration
+      - terraform-policy
+      - google-cicd-terraform
+  gcp:
+    orchestrator:
+      - grilling
+      - verify-and-stop
+      - finding-google-skills
+      - pr
+    explorer: []
+    implementer-complex:
+      - diagnosing-bugs
+      - surgical-patch
+      - cloud-logging-query-generation
+      - iam-helper-for-troubleshooting
+      - google-cloud-networking-observability
+    advisor:
+      - codebase-design
+      - migration
+      - agent-platform-access-audit
+      - iam-helper-for-policy-simulator
+  golang:
+    implementer-complex:
+      - tdd
+      - surgical-patch
+      - safe-refactor
+      - golang-patterns
+      - golang-testing
+    advisor:
+      - codebase-design
+      - migration
+      - security-review
 
 skills:
   skills-index:

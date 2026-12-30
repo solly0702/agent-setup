@@ -7,9 +7,10 @@ __pycache__/
 # generated & local-only root paths
 /models/
 /logs/
-/skills_index.md
+/SKILLS-INDEX.md
 /agy-default.zsh
 /skills/*
+_note.md
 
 # keep
 !/skills/skills-index
