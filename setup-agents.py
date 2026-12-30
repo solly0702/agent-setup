@@ -29,7 +29,6 @@ Usage:
   ./setup-agents.py --targets opencode,claude,codex,antigravity
   ./setup-agents.py --prune
   ./setup-agents.py --prune-unmanaged
-  ./setup-agents.py --skills-index
   ./setup-agents.py --watch
   ./setup-agents.py --home /tmp/test-home
 """
@@ -1765,7 +1764,7 @@ def render_skills_index(
         profile_line += f" (available: {available})"
 
     lines = [
-        f"<!-- {MANAGED_TAG} — regenerate with ./setup-agents.py --skills-index{profile_flag} -->",
+        f"<!-- {MANAGED_TAG} — regenerate with ./setup-agents.py{profile_flag} -->",
         "",
         "# AI Skills Index",
         "",
@@ -1775,7 +1774,7 @@ def render_skills_index(
             f"`default_enabled: {default_enabled_str}`"
         ),
         profile_line,
-        f"- **Edit:** Configure enablement, targets, or `agents:` bindings in `{config_name}` (or run `/skills-index`).",
+        f"- **Edit:** Configure enablement, targets, `agents:` bindings, or `profile:` overlays in `{config_name}`.",
         (
             f"- **Apply:** Preview with `./setup-agents.py{profile_flag} --prune --dry-run`, "
             f"then sync with `./setup-agents.py{profile_flag} --prune`."
@@ -3619,46 +3618,6 @@ def _finish_installer_summary(installer: Installer) -> int:
     return 1 if installer.conflicts else 0
 
 
-def run_skills_index(args: argparse.Namespace) -> int:
-    skills_cfg = load_skills_config(args.skills_config)
-    if AGENT_SOURCES_DIR.is_dir() and (skills_cfg.agents or skills_cfg.profiles):
-        agents = load_agents(AGENT_SOURCES_DIR)
-        if agents:
-            _validate_skills_config_agents(skills_cfg, {a.name for a in agents}, args.skills_config)
-    effective_cfg, active_profile = resolve_skills_profile(
-        skills_cfg, getattr(args, "profile", None)
-    )
-    entries = discover_skill_catalog(SKILL_SOURCES_DIR, effective_cfg)
-    index_path = resolve_skills_index_path(args.home, args.skills_index_file)
-    rendered = render_skills_index(
-        entries,
-        effective_cfg,
-        SKILL_SOURCES_DIR,
-        args.skills_config,
-        profile_name=active_profile,
-    )
-    enabled_count = sum(1 for e in entries if e.enabled)
-    print(
-        f"Skills catalog: {len(entries)} discovered, {enabled_count} enabled "
-        f"(profile: {active_profile}) ({SKILL_SOURCES_DIR})"
-    )
-
-    installer = Installer(
-        dry_run=args.dry_run,
-        check=args.check,
-        show_diff=args.diff,
-        force=args.force,
-        prune_unmanaged=args.prune_unmanaged,
-    )
-    print("\n[skills:index]")
-    installer.write(
-        index_path,
-        rendered,
-        note=f"{len(entries)} skills; {enabled_count} enabled",
-    )
-    return _finish_installer_summary(installer)
-
-
 def run_sync(args: argparse.Namespace, targets: Sequence[str]) -> int:
     agents = load_agents(AGENT_SOURCES_DIR)
     rules = load_rules(RULE_SOURCES_DIR)
@@ -3866,11 +3825,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Named skills profile from skills.yaml 'profile:' to overlay onto 'agents:' (default: baseline 'agents:').",
     )
     parser.add_argument(
-        "--skills-index",
-        action="store_true",
-        help="Regenerate only SKILLS-INDEX.md from skills/* + skills.yaml and exit (skips agent/rule/skill installs).",
-    )
-    parser.add_argument(
         "--skills-index-file",
         type=Path,
         default=None,
@@ -3951,17 +3905,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.watch and (args.check or args.diff or args.skills_index):
-        parser.error("--watch cannot be combined with --check, --diff, or --skills-index")
-    if args.skills_index and (args.strict_permissions or args.audit_permissions):
-        parser.error("--skills-index cannot be combined with --strict-permissions or --audit-permissions")
-
-    if args.skills_index:
-        try:
-            return run_skills_index(args)
-        except (FileNotFoundError, ValueError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
+    if args.watch and (args.check or args.diff):
+        parser.error("--watch cannot be combined with --check or --diff")
 
     try:
         targets = parse_targets(args.targets)

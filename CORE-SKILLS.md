@@ -18,13 +18,13 @@ Current baseline bindings in [`skills.yaml`](skills.yaml) match each role's auth
 
 These skills stay enabled via `skills.<name>.enabled: true` (unbound from `agents:`) so they remain available on demand without inflating subagent preloads:
 
-- **Shared (`all`):** `skills-index` (slash-only), `handoff` (slash-only), `retro` (slash-only), `humanizer`.
+- **Shared (`all`):** `handoff` (slash-only), `retro` (slash-only), `humanizer`.
 - **Claude-only (`targets: claude`):** `claude-handoff` (slash-only), `git-guardrails-claude-code`.
 
 ## Skill Count Guideline & Cross-Harness Mechanics
 
 - **Zero default overhead:** keep `default_enabled: false` in `skills.yaml` so cloned repositories under `skills/*` add zero prompt cost unless explicitly enabled or bound.
-- **Claude Code subagent cap (0–5 skills):** keep every subagent's `agents.<role>:` (and `profile.<name>.<role>:`) list to at most 5 skills because Claude Code preloads the full `SKILL.md` body for every skill listed in agent frontmatter (`render_claude_agent` in `setup-agents.py`; `skills/skills-index/SKILL.md`).
+- **Claude Code subagent cap (0–5 skills):** keep every subagent's `agents.<role>:` (and `profile.<name>.<role>:`) list to at most 5 skills because Claude Code preloads the full `SKILL.md` body for every skill listed in agent frontmatter (`render_claude_agent` in `setup-agents.py`).
 - **Heavy and slash-only placement:** enable `disable-model-invocation: true` skills and episodic/heavy skills under `skills.<name>.enabled: true` instead of binding them into `agents:`.
 
 Cross-harness binding behavior compiled by [`setup-agents.py`](setup-agents.py):
@@ -103,5 +103,5 @@ Go work is preconfigured as `profile.golang` in [`skills.yaml`](skills.yaml) (ru
 
 1. **Edit `skills.yaml`:** add or update `agents:`, named overlays under `profile:` (`terraform`, `gcp`, `golang`; keep each subagent at 0–5 skills), or `skills.<name>.enabled: true` for episodic/slash-only skills.
 2. **Resolve duplicate slugs & pruned dirs:** `_walk_skill_roots` (`setup-agents.py`) skips dot-prefixed directories (such as `.agents/`, `.cursor/`, `.kiro/`) and `SKILL_PRUNE_DIRS` entries (such as `plugins/`). Exclude non-dot duplicate trees with `ignore_paths` (such as `ECC/docs` and `ECC/pi/core/skills`) or global `ignore_dirs`, and opt specific pruned subtrees back in with `include_paths` (such as `hashicorp-agent-skills/plugins/terraform/skills`).
-3. **Preview, apply, and verify a profile:** run `./setup-agents.py --profile <name> --prune --dry-run`, apply with `./setup-agents.py --profile <name> --prune`, and verify with `./setup-agents.py --profile <name> --check` (agents must pass `--home <tmpdir>` when testing). Regenerate the profile catalog with `./setup-agents.py --skills-index --profile <name>`.
+3. **Preview, apply, and verify a profile:** run `./setup-agents.py --profile <name> --prune --dry-run`, apply with `./setup-agents.py --profile <name> --prune` (which refreshes `SKILLS-INDEX.md` automatically), and verify with `./setup-agents.py --profile <name> --check` (agents must pass `--home <tmpdir>` when testing).
 4. **Restore baseline:** switch back with `./setup-agents.py --profile default --prune` and verify with `./setup-agents.py --profile default --check`.

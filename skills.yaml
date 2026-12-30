@@ -73,8 +73,6 @@ profile:
       - security-review
 
 skills:
-  skills-index:
-    enabled: true
   claude-handoff:
     enabled: true
     targets: claude

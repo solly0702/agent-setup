@@ -18,7 +18,6 @@ Single-source compiler ([`setup-agents.py`](setup-agents.py), Python 3.9.9 stdli
 | `./setup-agents.py --watch` | Watch sources and re-sync automatically on changes. |
 | `./setup-agents.py --audit-permissions` | Print cross-harness permission enforcement gaps to `stderr`. |
 | `./setup-agents.py --strict-permissions` | Fail closed (exit `1`) before writing if cross-harness permission gaps exist. |
-| `./setup-agents.py --skills-index` | Regenerate `SKILLS-INDEX.md` only and exit (add `--profile <name>` for a profile overlay). |
 | `./setup-agents.py --profile <name> --prune` | Apply a named `profile:` overlay (`terraform`, `gcp`, `golang`) over baseline `agents:`, or pass `--profile default` to restore baseline. |
 | `./setup-agents.py --home /tmp/test-home` | Redirect all writes into an isolated directory without touching `$HOME`. |
 
@@ -30,10 +29,10 @@ Combine `--home /tmp/test-home` with `--dry-run` or `--check` when testing chang
 | --- | --- |
 | [`agent-sources/`](agent-sources/) | Global agent role prompts, modes, and permission matrices (protected). |
 | [`rule-sources/`](rule-sources/) | Global behavioral and routing rules compiled per harness (protected). |
-| [`skills/`](skills/) | Git-cloned external skill repositories (gitignored) plus tracked [`skills/skills-index/`](skills/skills-index/) (protected). |
+| [`skills/`](skills/) | Git-cloned external skill repositories (gitignored). |
 | [`AGENTS.md`](AGENTS.md) | Concise repository instructions, harness setup, governance, and verification commands. |
 | [`CORE-SKILLS.md`](CORE-SKILLS.md) | Core skills per agent, 0–5 subagent cap, cross-harness loading, and work-area recommendations. |
-| `SKILLS-INDEX.md` | Generated skill catalog (gitignored; refresh with `./setup-agents.py --skills-index`). |
+| `SKILLS-INDEX.md` | Generated skill catalog (gitignored; refreshed automatically by `./setup-agents.py`). |
 | [`setup-agents.py`](setup-agents.py) | Single-source Python compiler (protected). |
 | [`skills.yaml`](skills.yaml) | Agent-editable skill enablement, `agents:`/`profile:` bindings, targets, ignore filters, and `include_paths`. |
 | [`models.yaml`](models.yaml) | Per-harness model and reasoning-effort assignments (protected). |
@@ -285,20 +284,20 @@ Three harness-specific behaviors are injected automatically by [`setup-agents.py
 
 ### Skill Management
 
-Each subdirectory under [`skills/`](skills/) is a git-cloned skill repository (gitignored except tracked [`skills/skills-index/`](skills/skills-index/)), governed by [`skills.yaml`](skills.yaml). Because `default_enabled: false`, unused catalog skills add zero prompt cost. Run `./setup-agents.py --skills-index` to regenerate `SKILLS-INDEX.md` as the TL;DR catalog of discovered skills (pass `--profile <name>` to inspect a profile overlay).
+Each subdirectory under [`skills/`](skills/) is a git-cloned skill repository (gitignored), governed by [`skills.yaml`](skills.yaml). Because `default_enabled: false`, unused catalog skills add zero prompt cost. Running `./setup-agents.py` refreshes `SKILLS-INDEX.md` automatically as the TL;DR catalog of discovered skills (pass `--profile <name>` to render a profile overlay).
 
 - **Per-agent guide & recommendations**: see [`CORE-SKILLS.md`](CORE-SKILLS.md) for permission-based core skills per agent, the 0–5 Claude Code subagent preload guideline, cross-harness loading behavior, and work-area packs (`terraform`, `gcp`, `golang`, backend/DB, frontend/QA, docs/review).
 - **Per-agent bindings (`agents:`) & profiles (`profile:`)**: baseline `agents:` binds planning/review skills to `orchestrator`, coding/debugging skills to `implementer-complex`, and design/migration skills to `advisor`, while leaving `explorer` and `implementer-simple` empty. Switch into a named overlay (`terraform`, `gcp`, `golang`) with `./setup-agents.py --profile <name> --prune`, verify with `./setup-agents.py --profile <name> --check`, and restore baseline with `./setup-agents.py --profile default --prune`.
 - **Duplicate filtering & pruned-dir opt-in**: use `ignore_paths` (relative POSIX paths under `skills/`, such as `ECC/docs` and `ECC/pi/core/skills`) or `ignore_dirs` (global directory basenames) to drop duplicate trees, and `include_paths` (such as `hashicorp-agent-skills/plugins/terraform/skills`) to opt in specific directories under built-in `SKILL_PRUNE_DIRS`.
 - **Buckets & tracking**: target-scoped skills such as `targets: claude` install into `~/.claude/skills/`; shared skills install into `~/.agents/skills/`. Managed directories carry a `.managed-by-ai-agents` SHA-256 marker and update via atomic swap.
-- **Updating skills**: invoke `/skills-index` (defined in [`skills/skills-index/SKILL.md`](skills/skills-index/SKILL.md)), which runs `./setup-agents.py --skills-index`, reviews `SKILLS-INDEX.md` and `skills.yaml` with you, previews `./setup-agents.py --prune --dry-run` (with `--profile <name>` for non-default profiles), and applies changes only after confirmation.
+- **Updating skills**: edit `skills.yaml`, preview with `./setup-agents.py --prune --dry-run` (with `--profile <name>` for non-default profiles), apply with `./setup-agents.py --prune` (which also refreshes `SKILLS-INDEX.md`), and verify with `./setup-agents.py --check`.
 
 ### Governance
 
 Per [`AGENTS.md`](AGENTS.md):
 - **Protected tracked sources (user-applied patch only)**: `agent-sources/*`, `rule-sources/*`, `setup-agents.py`, `models.yaml`, and `skills/*`. For proposed edits to these files, agents summarize the change and write a `git apply --check`-verified `/tmp/<topic>.patch` file for you to review and apply with `git apply`.
 - **Generated outputs (never hand-edited by agents)**: `SKILLS-INDEX.md`, `agy-default.zsh` (both gitignored at repo root), and installed directories under `$HOME` (`~/.config/opencode/`, `~/.claude/`, `~/.codex/`, `~/.gemini/config/`, `~/.agents/skills/`).
-- **Agent-editable config**: [`skills.yaml`](skills.yaml) for `/skills-index` updates.
+- **Agent-editable config**: [`skills.yaml`](skills.yaml) for catalog updates.
 - **Secret denylist**: agents never read, print, or pass contents of `.env*`, `*.pem`, `*.key`, `*credentials*`, `*secret*`, or token/vault outputs.
 
 ### Verification

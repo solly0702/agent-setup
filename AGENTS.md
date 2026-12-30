@@ -8,7 +8,7 @@ Single-source compiler (`setup-agents.py`, Python 3.9.9 stdlib-only) rendering s
 | --- | --- |
 | `agent-sources/*.md` | Global agent role prompts, modes, and permission matrices. |
 | `rule-sources/*.md` | Global behavioral and routing rules compiled for each harness. |
-| `skills/*` | Git-cloned external skill repos (gitignored) plus tracked `skills/skills-index/`. |
+| `skills/*` | Git-cloned external skill repos (gitignored). |
 | `skills.yaml` | Agent-editable skill enablement, `agents:`/`profile:` bindings, targets, `ignore_paths`/`ignore_dirs`, and `include_paths`. |
 | `models.yaml` | Per-harness `[provider/]<model>[#<effort>]` assignments. |
 | `setup-agents.py` | Compiler generating harness configs, `SKILLS-INDEX.md`, and `agy-default.zsh`. |
@@ -17,7 +17,7 @@ Single-source compiler (`setup-agents.py`, Python 3.9.9 stdlib-only) rendering s
 
 - **Choosing or swapping skills, checking the 0–5 subagent cap, or picking work-area packs** (Terraform, GCP debugging, Go/backend/DB, frontend/QA, docs): read `CORE-SKILLS.md`.
 - **Architecture diagrams, workflow/loop trade-offs, or full CLI flag reference**: read `README.md`.
-- **Searching discovered skills under `skills/*`**: read `SKILLS-INDEX.md` (regenerate with `./setup-agents.py --skills-index`, or `--profile <name>` for a profile overlay).
+- **Searching discovered skills under `skills/*`**: read `SKILLS-INDEX.md` (refreshed automatically by `./setup-agents.py`, or `--profile <name>` for a profile overlay).
 
 ## Harness Setup
 
@@ -46,18 +46,18 @@ To change roles, rules, or model tiers: agents write a `git apply --check`-verif
 
 ## Local & Global Skill Maintenance
 
-- **Global catalog:** clone skill repos into `skills/<repo>/`, regenerate `SKILLS-INDEX.md` via `./setup-agents.py --skills-index`, edit `skills.yaml` (`default_enabled: false`, `agents:` bindings at 0–5 per subagent, named `profile:` overlays such as `terraform`/`gcp`/`golang`, `skills:` overrides, `targets: claude`, `ignore_paths`/`ignore_dirs`, `include_paths`) or run `/skills-index`, preview with `./setup-agents.py [--profile <name>] --prune --dry-run`, and apply with `./setup-agents.py [--profile <name>] --prune` (`--profile default` restores baseline `agents:`; verify with `--check`). Installs into `~/.agents/skills/` and `~/.claude/skills/` with `.managed-by-ai-agents` markers.
+- **Global catalog:** clone skill repos into `skills/<repo>/`, edit `skills.yaml` (`default_enabled: false`, `agents:` bindings at 0–5 per subagent, named `profile:` overlays such as `terraform`/`gcp`/`golang`, `skills:` overrides, `targets: claude`, `ignore_paths`/`ignore_dirs`, `include_paths`), preview with `./setup-agents.py [--profile <name>] --prune --dry-run`, and apply with `./setup-agents.py [--profile <name>] --prune` (`--profile default` restores baseline `agents:`; refreshes `SKILLS-INDEX.md` automatically; verify with `--check`). Installs into `~/.agents/skills/` and `~/.claude/skills/` with `.managed-by-ai-agents` markers.
 - **Project-local skills:** keep repo-specific skills inside the target project's own skill/instruction directory so heavy single-repo skills stay out of global `skills.yaml`.
 
 ## Governance
 
 - **Tracked protected sources (user-applied patch only):** `agent-sources/*`, `rule-sources/*`, `setup-agents.py`, `models.yaml`, and `skills/*`.
 - **Generated and installed outputs (never hand-edited by agents):** `/SKILLS-INDEX.md`, `/agy-default.zsh` (both gitignored at repo root), and installed harness directories under `$HOME` (`~/.config/opencode/`, `~/.claude/`, `~/.codex/`, `~/.gemini/config/`, `~/.agents/skills/`). The user regenerates them by running `./setup-agents.py`.
-- **Agent-editable config:** `skills.yaml` stays editable for `/skills-index` updates.
+- **Agent-editable config:** `skills.yaml` stays editable for catalog updates.
 
 ## Agent Isolation
 
-Pass `--home <tmpdir>` during agent testing so writes stay isolated inside a temporary directory and leave live `$HOME`, `SKILLS-INDEX.md`, and `agy-default.zsh` untouched. Live `/skills-index` applies run only after explicit user confirmation (or directly by the user).
+Pass `--home <tmpdir>` during agent testing so writes stay isolated inside a temporary directory and leave live `$HOME`, `SKILLS-INDEX.md`, and `agy-default.zsh` untouched. Live applies run only after explicit user confirmation (or directly by the user).
 
 ## Verification
 

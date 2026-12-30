@@ -605,7 +605,7 @@ class SkillsTests(unittest.TestCase):
 
     def test_opencode_primary_allowlist_and_isolation(self) -> None:
         skills_root = self.root / "skills"
-        _make_skill(skills_root, "skills-index", "skills-index")
+        _make_skill(skills_root, "slash-helper", "slash-helper")
         _make_skill(skills_root, "pack/orig-helper", "orig-helper")
         _make_skill(skills_root, "pack/claude-only", "claude-only")
         _make_skill(skills_root, "pack/default-only", "default-only")
@@ -618,14 +618,14 @@ class SkillsTests(unittest.TestCase):
                 "sub": ("bound",),
             },
             skills={
-                "skills-index": setup_agents.SkillOverride(enabled=True),
+                "slash-helper": setup_agents.SkillOverride(enabled=True),
                 "pack/orig-helper": setup_agents.SkillOverride(enabled=True, name="renamed-helper"),
                 "pack/claude-only": setup_agents.SkillOverride(enabled=True, targets=("claude",)),
             },
         )
         resolved = setup_agents.load_skills(skills_root, cfg)
 
-        # resolve_agent_skills_for_harness must NOT leak skills-index to any harness
+        # resolve_agent_skills_for_harness must NOT leak slash-helper to any harness
         for harness in ("claude", "codex", "antigravity", "opencode"):
             self.assertEqual(
                 setup_agents.resolve_agent_skills_for_harness("orch", harness, cfg, resolved),
@@ -663,14 +663,14 @@ class SkillsTests(unittest.TestCase):
         sub_text = (home / ".config" / "opencode" / "agents" / "sub.md").read_text(encoding="utf-8")
 
         self.assertIn('resource: "bound", effect: allow', orch_text)
-        self.assertIn('resource: "skills-index", effect: allow', orch_text)
+        self.assertIn('resource: "slash-helper", effect: allow', orch_text)
         self.assertIn('resource: "renamed-helper", effect: allow', orch_text)
         self.assertNotIn("claude-only", orch_text)
         self.assertNotIn("default-only", orch_text)
 
         self.assertNotIn("action: skill", free_text)
         self.assertIn('resource: "bound", effect: allow', sub_text)
-        self.assertNotIn("skills-index", sub_text)
+        self.assertNotIn("slash-helper", sub_text)
         self.assertNotIn("renamed-helper", sub_text)
 
     def test_unknown_key_conflict_and_case_collision_in_both_loaders(self) -> None:
@@ -789,32 +789,45 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(actual_symlinks, [])
         self.assertEqual(actual_dirs, [])
 
-    def test_run_skills_index_rejects_unknown_agent(self) -> None:
+    def test_run_sync_rejects_unknown_agent(self) -> None:
         agent_dir = self.root / "agents"
         _write_text(
             agent_dir / "real.md",
             '---\ndescription: "R"\nmode: primary\npermissions: []\n---\nBody\n',
         )
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
         skills_root = self.root / "skills"
         _make_skill(skills_root, "demo", "demo")
+        models_path = _write_text(self.root / "models.yaml", "agents:\n  opencode:\n    real: m1\n")
         skills_cfg_path = _write_text(
             self.root / "skills.yaml",
             "default_enabled: false\nagents:\n  ghost: [demo]\n",
         )
         args = argparse.Namespace(
+            models=models_path,
             skills_config=skills_cfg_path,
-            home=self.root / "home",
+            profile=None,
             skills_index_file=None,
+            agy_model_mode="tier",
+            home=self.root / "home",
             dry_run=True,
             check=False,
             diff=False,
             force=False,
+            prune=False,
             prune_unmanaged=False,
+            no_agents=False,
+            no_rules=False,
+            no_skills=False,
+            audit_permissions=False,
+            strict_permissions=False,
         )
         with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
              mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
             with self.assertRaises(ValueError):
-                setup_agents.run_skills_index(args)
+                setup_agents.run_sync(args, setup_agents.ALL_TARGETS)
 
 
 class AntigravityLocalDiscoveryTests(unittest.TestCase):
@@ -1065,31 +1078,17 @@ class CliSmokeTests(unittest.TestCase):
             self.assertEqual(list(home.iterdir()), [])
             self.assertIn("[perm-gap]", strict.stderr)
 
-            bad_combo = subprocess.run(
+            removed_flag = subprocess.run(
                 [
                     sys.executable,
                     str(SCRIPT_PATH),
                     "--home", str(home),
                     "--skills-index",
-                    "--strict-permissions",
                 ],
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(bad_combo.returncode, 2)
-
-            bad_audit_combo = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT_PATH),
-                    "--home", str(home),
-                    "--skills-index",
-                    "--audit-permissions",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(bad_audit_combo.returncode, 2)
+            self.assertEqual(removed_flag.returncode, 2)
 
             sync = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "--home", str(home)],
@@ -2148,10 +2147,10 @@ class RenameRegressionTests(unittest.TestCase):
                 ),
             )
             for skill_dir in (
-                home / ".agents" / "skills" / "skills-index",
-                home / ".claude" / "skills" / "skills-index",
+                home / ".agents" / "skills" / "humanizer",
+                home / ".claude" / "skills" / "humanizer",
             ):
-                _write_text(skill_dir / "SKILL.md", "---\nname: skills-index\n---\nOld ~/ai-agents/\n")
+                _write_text(skill_dir / "SKILL.md", "---\nname: humanizer\n---\nOld ~/ai-agents/\n")
                 _write_text(
                     skill_dir / setup_agents.SKILL_MARKER_FILE,
                     f'{{"managed_by": "{setup_agents.MANAGED_TAG}"}}\n',
@@ -2187,11 +2186,11 @@ class RenameRegressionTests(unittest.TestCase):
             self.assertNotIn("*ai-agents/", oc_impl)
 
             for skill_md in (
-                home / ".agents" / "skills" / "skills-index" / "SKILL.md",
-                home / ".claude" / "skills" / "skills-index" / "SKILL.md",
+                home / ".agents" / "skills" / "humanizer" / "SKILL.md",
+                home / ".claude" / "skills" / "humanizer" / "SKILL.md",
             ):
                 skill_text = skill_md.read_text(encoding="utf-8")
-                self.assertIn("~/agent-setup/setup-agents.py", skill_text)
+                self.assertIn("name: humanizer", skill_text)
                 self.assertNotIn("~/ai-agents/", skill_text)
 
 
@@ -2225,6 +2224,8 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
     def test_skills_index_non_default_profile_header_and_apply_hints(self) -> None:
         agent_dir = self.root / "agents"
         self._make_agent(agent_dir, "orchestrator", mode="primary")
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
         skills_root = self.root / "skills"
         _make_skill(skills_root, "alpha", "alpha")
         _make_skill(skills_root, "beta", "beta")
@@ -2241,25 +2242,28 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
         )
         home = self.root / "home"
         with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
+             mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
              mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root), \
              contextlib.redirect_stdout(io.StringIO()) as stdout:
             rc = setup_agents.main(
                 [
                     "--home", str(home),
                     "--skills-config", str(cfg_path),
-                    "--skills-index",
+                    "--no-agents",
+                    "--no-rules",
                     "--profile", "focus",
                 ]
             )
         self.assertEqual(rc, 0)
-        self.assertIn("profile: focus", stdout.getvalue())
+        self.assertIn("profile=focus", stdout.getvalue())
         index_path = home / "SKILLS-INDEX.md"
         self.assertTrue(index_path.is_file())
         self.assertFalse((home / "skills_index.md").exists())
         text = index_path.read_text(encoding="utf-8")
         first_line = text.splitlines()[0]
         self.assertIn(setup_agents.MANAGED_TAG, first_line)
-        self.assertIn("--skills-index --profile focus", first_line)
+        self.assertIn("regenerate with ./setup-agents.py --profile focus", first_line)
+        self.assertNotIn("--skills-index", first_line)
         self.assertIn("- **Profile:** `focus` (available: `default`, `focus`)", text)
         self.assertIn("./setup-agents.py --profile focus --prune --dry-run", text)
         self.assertIn("./setup-agents.py --profile focus --prune`", text)
@@ -2435,7 +2439,7 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
         )
         self.assertEqual(cfg_nested.profiles, {"empty": {}, "p": {"explorer": ()}})
 
-    def test_empty_baseline_agents_validates_profile_agents_in_sync_and_skills_index(self) -> None:
+    def test_empty_baseline_agents_validates_profile_agents_in_sync(self) -> None:
         agent_dir = self.root / "agents"
         self._make_agent(agent_dir, "orchestrator", mode="primary")
         rules_dir = self.root / "rules"
@@ -2448,16 +2452,6 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
             "default_enabled: false\nagents: {}\nprofile:\n  p:\n    ghost: [s1]\n",
         )
         home = self.root / "home"
-        idx_args = argparse.Namespace(
-            skills_config=cfg_path,
-            home=home,
-            skills_index_file=None,
-            dry_run=True,
-            check=False,
-            diff=False,
-            force=False,
-            prune_unmanaged=False,
-        )
         sync_args = argparse.Namespace(
             models=models_path,
             skills_config=cfg_path,
@@ -2480,9 +2474,6 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
         with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
              mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
              mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
-            with self.assertRaises(ValueError) as idx_err:
-                setup_agents.run_skills_index(idx_args)
-            self.assertIn("profile.p", str(idx_err.exception))
             with self.assertRaises(ValueError) as sync_err:
                 setup_agents.run_sync(sync_args, setup_agents.ALL_TARGETS)
             self.assertIn("profile.p", str(sync_err.exception))
@@ -2504,20 +2495,33 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
         with mock.patch.object(setup_agents, "AGENT_SOURCES_DIR", agent_dir), \
              mock.patch.object(setup_agents, "RULE_SOURCES_DIR", rules_dir), \
              mock.patch.object(setup_agents, "SKILL_SOURCES_DIR", skills_root):
-            # run_skills_index backward compatibility without profile attr
+            # run_sync backward compatibility without profile attr
             compat_ns = argparse.Namespace(
+                models=models_path,
                 skills_config=cfg_path,
-                home=home,
                 skills_index_file=None,
+                agy_model_mode="tier",
+                home=home,
                 dry_run=True,
                 check=False,
                 diff=False,
                 force=False,
+                prune=False,
                 prune_unmanaged=False,
+                no_agents=True,
+                no_rules=True,
+                no_skills=False,
+                audit_permissions=False,
+                strict_permissions=False,
             )
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(setup_agents.run_skills_index(compat_ns), 0)
-            self.assertIn("profile: default", out.getvalue())
+                self.assertEqual(setup_agents.run_sync(compat_ns, setup_agents.ALL_TARGETS), 0)
+            self.assertNotIn("profile=", out.getvalue())
+
+            # Removed --skills-index standalone flag exits 2 (argparse error)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as sys_err:
+                setup_agents.main(["--home", str(home), "--skills-index"])
+            self.assertEqual(sys_err.exception.code, 2)
 
             # Invalid profile flags exit 1
             for bad_profile in ("bogus", "", "   ", " work ", "Default"):
@@ -2527,7 +2531,9 @@ class SkillsProfileAndIncludePathsTests(unittest.TestCase):
                         [
                             "--home", str(home),
                             "--skills-config", str(cfg_path),
-                            "--skills-index",
+                            "--no-agents",
+                            "--no-rules",
+                            "--dry-run",
                             "--profile", bad_profile,
                         ]
                     )
