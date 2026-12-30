@@ -10,14 +10,18 @@ ignore_paths:
 include_paths:
   - hashicorp-agent-skills/plugins/terraform/skills
 
+# Code Review, Refactoring & Repo/Agent Docs
 agents:
   orchestrator:
     - grilling
     - pr
     - find-skills
     - verify-and-stop
-  explorer: []
-  implementer-simple: []
+  explorer:
+    - iterative-retrieval
+  implementer-simple:
+    - surgical-patch
+    - verify-and-stop
   implementer-complex:
     - tdd
     - surgical-patch
@@ -27,10 +31,15 @@ agents:
   advisor:
     - codebase-design
     - migration
+    - ponytail-review
+    - security-review
 
 profile:
+  # Infrastructure as Code (IaC)
   terraform:
-    explorer: []
+    implementer-simple:
+      - surgical-patch
+      - terraform-style-guide
     implementer-complex:
       - surgical-patch
       - safe-refactor
@@ -40,15 +49,16 @@ profile:
     advisor:
       - codebase-design
       - migration
-      - terraform-policy
-      - google-cicd-terraform
+      - security-review
+      - terraform-style-guide
+
+  # Google Cloud Architecture & Debug
   gcp:
     orchestrator:
       - grilling
+      - pr
       - verify-and-stop
       - finding-google-skills
-      - pr
-    explorer: []
     implementer-complex:
       - diagnosing-bugs
       - surgical-patch
@@ -58,20 +68,45 @@ profile:
     advisor:
       - codebase-design
       - migration
-      - agent-platform-access-audit
-      - iam-helper-for-policy-simulator
-  golang:
+      - google-cloud-waf-security
+      - google-cloud-waf-reliability
+
+  # Backend Services, APIs, Go & Database Migrations
+  backend:
     implementer-complex:
       - tdd
       - surgical-patch
-      - safe-refactor
       - golang-patterns
       - golang-testing
+      - database-migrations
     advisor:
       - codebase-design
       - migration
+      - api-design
       - security-review
+      - postgres-patterns
 
+  # Frontend Design (Landing Page, Dashboard, User Experience)
+  frontend:
+    explorer:
+      - iterative-retrieval
+      - click-path-audit
+    implementer-simple:
+      - surgical-patch
+      - frontend-a11y
+    implementer-complex:
+      - surgical-patch
+      - frontend-design
+      - frontend-patterns
+      - make-interfaces-feel-better
+      - e2e-testing
+    advisor:
+      - codebase-design
+      - frontend-design
+      - frontend-patterns
+      - accessibility
+
+# On-demand & slash-only skills (kept unbound from agents: to avoid subagent preload cost)
 skills:
   claude-handoff:
     enabled: true
@@ -85,6 +120,6 @@ skills:
     enabled: true
   humanizer:
     enabled: true
-  # Heavy/project-specific skills (uncomment only when needed globally):
-  # claude-api:
+  # Uncomment after copying /tmp/agent-skills-SKILL.md to ~/agent-setup/skills/local/agent-skills/SKILL.md
+  # agent-skills:
   #   enabled: true

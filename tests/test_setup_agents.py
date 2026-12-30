@@ -3363,6 +3363,65 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             orch.permissions,
         )
 
+    def test_draft_pr_completion_gate_and_scoped_sandbox_elevation(self) -> None:
+        rules = {r.name: r for r in setup_agents.load_rules(REPO_ROOT / "rule-sources")}
+        agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
+
+        ar = rules["agent-routing"].content
+        ow = rules["orchestrator-workflow"].content
+        ge = rules["git-and-exemptions"].content
+        orch_body = agents["orchestrator"].body
+
+        # Compaction provenance
+        for token in (
+            "publish_gate=<no-commit|local-only|push-only|draft-pr>",
+            "opt_out=<none|no-commit|no-push|no-pr>",
+            "project_gate=<none|no-commit|no-push|no-pr>",
+        ):
+            self.assertIn(token, ar)
+
+        # Completion-status contract and optional gh pr ready across docs
+        for token in (
+            "Final status: complete",
+            "opt_out=no-pr",
+            "partial",
+            "blocked",
+            "env -u GH_REPO -u GH_HOST gh pr ready <n> --repo <nameWithOwner>",
+        ):
+            self.assertIn(token, ar)
+        for token in (
+            "Final status: complete",
+            "partial",
+            "blocked",
+            "env -u GH_REPO -u GH_HOST gh pr ready <n> --repo <nameWithOwner>",
+        ):
+            self.assertIn(token, ow)
+        for token in ("Final status: complete", "partial", "blocked", "gh pr ready"):
+            self.assertIn(token, orch_body)
+
+        # Stage-scoped sandbox elevation and standalone git push preservation
+        for token in ("user-mediated", "never auto-retry", "(never chained)"):
+            self.assertIn(token, ar)
+        self.assertNotIn(
+            "git push -u <remote> refs/heads/<branch>:refs/heads/<branch> && gh pr create",
+            ar,
+        )
+
+        # Implementer separation
+        self.assertNotIn("gh pr create", ge)
+        self.assertNotIn("git push", ge)
+        self.assertIn(
+            "Implementers never switch or create branches, never request sandbox elevation",
+            ge,
+        )
+        for impl_name in ("implementer-simple", "implementer-complex"):
+            self.assertIn("hard stop", agents[impl_name].body)
+
+        # Cross-harness permission-audit invariance (zero source-level shadowing gaps)
+        gaps = setup_agents.audit_permissions(list(agents.values()), setup_agents.ALL_TARGETS)
+        source_gaps = [g for g in gaps if g.target == "source"]
+        self.assertEqual(source_gaps, [])
+
 
 if __name__ == "__main__":
     unittest.main()
