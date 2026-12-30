@@ -20,6 +20,7 @@ These skills stay enabled via `skills.<name>.enabled: true` (unbound from `agent
 
 - **Shared (`all`):** `handoff` (slash-only), `retro` (slash-only), `humanizer`.
 - **Claude-only (`targets: claude`):** `claude-handoff` (slash-only), `git-guardrails-claude-code`.
+- **Notes:** `/retro` references `writing-for-agents` (present in the `default` profile), and plain default `codex`/`claude` sessions do not load the `orchestrator` agent profile.
 
 ## Skill Count Guideline & Cross-Harness Mechanics
 
@@ -31,10 +32,10 @@ Cross-harness binding behavior compiled by [`setup-agents.py`](setup-agents.py):
 
 | Harness | Binding Mechanism | Installed Skill Bucket | Source Reference |
 | --- | --- | --- | --- |
-| OpenCode | Hard frontmatter allowlist: `skill: "*"` deny + per-skill `allow` rules | `~/.agents/skills/` | `render_opencode_agent` |
-| Claude Code | Frontmatter `skills:` list (preloads full `SKILL.md` bodies) | `~/.claude/skills/` | `render_claude_agent` |
-| Codex CLI | Injected `## Assigned skills` prompt guidance referencing `~/.agents/skills/<name>/SKILL.md` | `~/.agents/skills/` | `render_codex_agent` |
-| Antigravity CLI | Frontmatter `skills:` list | `~/.agents/skills/` | `render_agy_agent` |
+| OpenCode | Frontmatter allowlist (unverified runtime enforcement) + injected `## Assigned skills` guidance | `~/.agents/skills/` | `render_opencode_agent` |
+| Claude Code | Frontmatter `skills:` list (preloads full `SKILL.md` bodies; `Skill` tool omitted) | `~/.claude/skills/` | `render_claude_agent` |
+| Codex CLI | Injected `## Assigned skills` prompt guidance (primary applies when running `orchestrator` profile; subagents always scoped) | `~/.agents/skills/` | `render_codex_agent` |
+| Antigravity CLI | Frontmatter `skills:` list + injected `## Assigned skills` prompt guidance (reinforced by `shared-guardrails.md` precedence) | `~/.agents/skills/` | `render_agy_agent` |
 
 ## Recommended Skills per Agent by Work Area
 

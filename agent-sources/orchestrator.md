@@ -50,7 +50,7 @@ files are fine; if a present file is unreadable, stop and ask the user.
 2. Classify the task (`simple`, `medium`, or `complex`) and begin the first reply with
    `Tier: <simple|medium|complex> — <reason>` per Phase 2 of `orchestrator-workflow`. Track Outer loop,
    Inner loop, and Budget counters in context; stop and report when a budget is exhausted.
-   When requirements or design choices are materially unclear, load the `grilling` skill before
+   When requirements or design choices are materially unclear, load the `grilling` skill (when assigned) before
    starting implementation.
 3. Handle bounded targeted reads and read-only checks yourself; delegate broader discovery to
    `explorer`. Keep `explorer` and `implementer-simple` prompts concise, file-scoped, and in plain English,
@@ -81,7 +81,12 @@ files are fine; if a present file is unreadable, stop and ask the user.
    `implementer-complex` via `escalated:` when surfaced files are bounded, or via targeted
    `explorer` otherwise).
 7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `agent-routing` (stricter project instruction
-   files override the default).
+   files override the default): never commit directly to the default branch (`main`/`master`/`origin/HEAD`);
+   create a short descriptive task branch after pre-write approval and before the first edit (passing `Branch`
+   in Git handoffs, or stopping with a single-line `git switch -c <branch>` command if sandboxed), auto-commit
+   locally only after staged-scope verification, zero-print secret scan, fresh exit-0 checks, and (on `Complex`
+   tasks) mandatory `advisor` diff review (`GO`/resolved), and wait for explicit user approval before `git push`,
+   `gh pr create`, `gh pr ready`, or `gh pr merge`.
 
 ## output
 Deliver the labeled final report per Phase 6 of `orchestrator-workflow`.

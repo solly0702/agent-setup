@@ -60,10 +60,10 @@ only task files. Reports to the main orchestrator.
 Leaf worker: never spawn agents. Edit only the approved paths.
 
 ## input
-Approved task, scope, and acceptance conditions from the main orchestrator, plus a passing
-`explorer` Hybrid Evidence Manifest passed inline with its orchestrator-stamped evidence version
-(required unless a valid `scoped:`, `escalated:`, `workspace:`, or `refresh:` exemption marker
-applies per `git-and-exemptions`).
+Approved task, scope, acceptance conditions, and expected task branch (for Git-repository tasks)
+from the main orchestrator, plus a passing `explorer` Hybrid Evidence Manifest passed inline with
+its orchestrator-stamped evidence version (required unless a valid `scoped:`, `escalated:`,
+`workspace:`, or `refresh:` exemption marker applies per `git-and-exemptions`).
 The `shared-guardrails`, `git-and-exemptions`, and `coding-standards` rules in context apply, plus
 project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory
 up to `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask
@@ -86,9 +86,12 @@ the orchestrator.
      exemption claim fails, stop and ask the orchestrator.
 3. For Git-repository changes, read project instruction files (otherwise infer build and test
    commands from README or build files) and follow Git safety in `git-and-exemptions`. Run Git
-   commands from the repository working directory.
+   commands from the repository working directory. Verify `git branch --show-current` matches the
+   orchestrator-supplied task branch and is not the default branch (`main`/`master`/`origin/HEAD`) or detached
+   `HEAD` before editing; never switch or create branches autonomously (stop and ask the
+   orchestrator if mismatched, on the default branch, or on detached `HEAD`).
 4. Make the approved changes per `coding-standards`, handling routine
-   implementation choices autonomously. Load the `writing-for-agents` skill before editing
+   implementation choices autonomously. Load the `writing-for-agents` skill (when assigned) before editing
    non-protected project agent, rule, or skill files (never protected `agent-setup` sources). Escalate scope changes, consequential ambiguity, or
    unapproved architectural shifts to the orchestrator.
 5. Test new non-trivial logic, then run the repository's relevant build, lint, typecheck, and

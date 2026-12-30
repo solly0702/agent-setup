@@ -66,6 +66,7 @@ or `workspace:` (for changes outside all Git repositories).
 Expect handoffs with:
 - Exemption (`simple:` or `workspace:`)
 - Target file(s) and evidence version (commit/hash)
+- Target task branch (for `simple:` Git tasks)
 - Anchored Edit Specs (`path:Lstart-Lend` + symbol anchor + exact behavioral delta, no design
   discretion) OR exact uniquely matching `Replace` and `With` blocks (mandatory whenever
   `## Local strict search-and-replace` is injected or provided by the orchestrator)
@@ -83,7 +84,10 @@ files are fine; if a present file is unreadable, stop and ask the orchestrator.
    or architectural decisions, stop immediately and return to the orchestrator.
 3. Apply the approved edits:
    - For Git-repository changes (`simple:`): follow Git safety in `git-and-exemptions` and run Git
-     commands from the repository directory.
+     commands from the repository directory. Verify `git branch --show-current` matches the
+     orchestrator-supplied task branch and is not the default branch (`main`/`master`/`origin/HEAD`) or detached
+     `HEAD` before editing; never switch or create branches autonomously (stop and return to the
+     orchestrator if mismatched, on the default branch, or on detached `HEAD`).
    - For `workspace:` changes outside Git: confirm no `.git` exists in any ancestor directory.
    - Verify each anchor (`path:Lstart-Lend` + symbol) or `Replace` block matches uniquely in its
      target file, then apply the exact behavioral delta (or `With` block unchanged). When
