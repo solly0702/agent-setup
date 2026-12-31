@@ -15,6 +15,24 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "setup-agents.py"
+SECRET_DENYLIST_PATHS = (
+    ".env*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    "*credentials*",
+    "*secret*",
+    "id_rsa*",
+    "id_ed25519*",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "*.tfstate*",
+    "*.tfvars",
+)
 
 _SPEC = importlib.util.spec_from_file_location("setup_agents", SCRIPT_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
@@ -3204,28 +3222,50 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
 
         ge = rules["git-and-exemptions"]
+        cpg = rules["commit-and-pr-gate"]
         self.assertEqual(ge.agents, ("orchestrator", "implementer-simple", "implementer-complex"))
         self.assertIn("`orchestrator` owns creating a new task branch", ge.content)
         self.assertIn("Implementers never switch or create branches", ge.content)
         self.assertIn("refuse to edit on the default branch or detached `HEAD`", ge.content)
-        self.assertIn("--redact", ge.content)
-        self.assertIn("set -o pipefail", ge.content)
-        self.assertIn("git status --porcelain", ge.content)
-        self.assertIn("clean = exit `0`", ge.content)
-        self.assertIn("exit `10` = potential match", ge.content)
-        self.assertIn("(^|[^[:alnum:]-])sk-[[:alnum:]_-]{16,}", ge.content)
-        self.assertIn("sk_(live|test)_[[:alnum:]]{16,}", ge.content)
-        self.assertIn("AWS_SECRET_" + "ACCESS_KEY", ge.content)
-        self.assertNotIn("gitleaks detect --no-git", ge.content)
         self.assertNotIn("gh pr create", ge.content)
+        for pattern in SECRET_DENYLIST_PATHS:
+            self.assertIn(pattern, ge.content)
+            self.assertIn(pattern, cpg.content)
+        for moved_token in (
+            "gitleaks",
+            "set -o pipefail",
+            "grep -Eq",
+            "git diff --cached --name-only",
+            "git diff -- <staged-files>",
+            "git diff --cached --numstat",
+            "user-mediated",
+            "commit-and-pr-gate",
+            "gh pr create",
+        ):
+            self.assertNotIn(moved_token, ge.content)
+
+        self.assertIn("--redact", cpg.content)
+        self.assertIn("set -o pipefail", cpg.content)
+        self.assertIn("git status --porcelain", cpg.content)
+        self.assertIn("clean = exit `0`", cpg.content)
+        self.assertIn("exit `10` = potential match", cpg.content)
+        self.assertIn("(^|[^[:alnum:]-])sk-[[:alnum:]_-]{16,}", cpg.content)
+        self.assertIn("sk_(live|test)_[[:alnum:]]{16,}", cpg.content)
+        self.assertIn("AWS_SECRET_" + "ACCESS_KEY", cpg.content)
+        self.assertNotIn("gitleaks detect --no-git", cpg.content)
+        self.assertNotIn("git-and-exemptions", cpg.content)
+        self.assertIn("never auto-override any hit", cpg.content)
+        self.assertLess(
+            cpg.content.index("gitleaks protect --staged"),
+            cpg.content.index("or `no commit` applies"),
+        )
 
         grep_bin = shutil.which("grep")
         self.assertIsNotNone(grep_bin)
         assert grep_bin is not None
-        regex_match = re.search(r"grep -Eq '([^']+)'", ge.content)
-        self.assertIsNotNone(regex_match)
-        assert regex_match is not None
-        secret_regex = regex_match.group(1)
+        regex_matches = re.findall(r"grep -Eq '([^']+)'", cpg.content)
+        self.assertEqual(len(regex_matches), 1)
+        secret_regex = regex_matches[0]
         positives = [
             "sk-" + "a" * 16,
             "+sk-" + "a" * 16,
@@ -3260,7 +3300,7 @@ class AssignedSkillsPromptTests(unittest.TestCase):
 
         pipe_match = re.search(
             r"(set -o pipefail; git diff --cached \| \( grep -Eq '[^']+'; [^)]+\))",
-            ge.content,
+            cpg.content,
         )
         self.assertIsNotNone(pipe_match)
         assert pipe_match is not None
@@ -3292,7 +3332,6 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         self.assertIn("~/agent-setup/models.yaml", ow_rule.content)
         self.assertIn("`Branch` (for `simple:` Git tasks)", ow_rule.content)
 
-        cpg = rules["commit-and-pr-gate"]
         self.assertEqual(cpg.agents, ("orchestrator",))
         for remote_cmd in ("`git push`", "`gh pr create`", "`gh pr ready`", "`gh pr merge`"):
             self.assertIn(remote_cmd, cpg.content)
@@ -3468,7 +3507,12 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         self.assertEqual(setup_agents.RULE_PRIORITY, ("orchestrator-workflow", "commit-and-pr-gate"))
 
         # Defensive Antigravity byte-limit checks and orchestrator-workflow target size
-        for rule_name in ("shared-guardrails", "orchestrator-workflow", "commit-and-pr-gate"):
+        for rule_name in (
+            "shared-guardrails",
+            "git-and-exemptions",
+            "orchestrator-workflow",
+            "commit-and-pr-gate",
+        ):
             rendered = setup_agents.render_agy_rule(rules_by_name[rule_name])
             self.assertLessEqual(
                 len(rendered.encode("utf-8")), setup_agents.AGY_RULE_BYTE_LIMIT
@@ -3536,6 +3580,43 @@ class AssignedSkillsPromptTests(unittest.TestCase):
                             sub_text,
                             f"{forbidden} leaked into {agent_file}",
                         )
+
+            # Implementer outputs carry trimmed git-and-exemptions without orchestrator scan/elevation text
+            for impl_name in ("implementer-simple", "implementer-complex"):
+                for agent_file in (
+                    home / ".config" / "opencode" / "agents" / f"{impl_name}.md",
+                    home / ".gemini" / "config" / "agents" / f"{impl_name}.md",
+                ):
+                    impl_text = agent_file.read_text(encoding="utf-8")
+                    self.assertIn("<!-- rule: git-and-exemptions -->", impl_text)
+                    self.assertIn(
+                        "Implementers never switch or create branches, never request sandbox elevation",
+                        impl_text,
+                    )
+                    for pattern in SECRET_DENYLIST_PATHS:
+                        self.assertIn(pattern, impl_text)
+                    for forbidden in (
+                        "gitleaks",
+                        "set -o pipefail",
+                        "user-mediated",
+                        "git diff --cached --name-only",
+                    ):
+                        self.assertNotIn(forbidden, impl_text, f"{forbidden} leaked into {agent_file}")
+
+            # Orchestrator/global outputs across all 4 harnesses carry the moved commit-gate scan rules
+            for orch_output in (
+                home / ".config" / "opencode" / "agents" / "orchestrator.md",
+                home / ".gemini" / "config" / "agents" / "orchestrator.md",
+                home / ".claude" / "rules" / "commit-and-pr-gate.md",
+                home / ".codex" / "AGENTS.md",
+            ):
+                orch_text = orch_output.read_text(encoding="utf-8")
+                for required in (
+                    "gitleaks protect --staged",
+                    "set -o pipefail",
+                    "never auto-override any hit",
+                ):
+                    self.assertIn(required, orch_text, f"{required} missing from {orch_output}")
 
     def test_claude_stale_agent_routing_rule_prune_upgrade_and_rollback(self) -> None:
         agents = list(setup_agents.load_agents(REPO_ROOT / "agent-sources"))
