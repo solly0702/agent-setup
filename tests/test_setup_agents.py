@@ -1107,6 +1107,7 @@ class CliSmokeTests(unittest.TestCase):
             self.assertIn("## Antigravity local discovery", orch_text)
             self.assertIn("`advisor`, `explorer`", orch_text)
             self.assertIn("<!-- rule: orchestrator-workflow -->", orch_text)
+            self.assertIn("<!-- rule: commit-and-pr-gate -->", orch_text)
             self.assertIn("<!-- rule: i-have-adhd -->", orch_text)
             self.assertNotIn("\n## Local runtime concurrency\n", orch_text)
             for reader_name in ("explorer", "advisor"):
@@ -1116,7 +1117,13 @@ class CliSmokeTests(unittest.TestCase):
             self.assertNotIn("<!-- rule:", (agy_agents_dir / "explorer.md").read_text(encoding="utf-8"))
             impl_simple_text = (agy_agents_dir / "implementer-simple.md").read_text(encoding="utf-8")
             self.assertIn("<!-- rule: git-and-exemptions -->", impl_simple_text)
-            for absent_rule in ("orchestrator-workflow", "agent-routing", "caveman", "i-have-adhd"):
+            for absent_rule in (
+                "orchestrator-workflow",
+                "commit-and-pr-gate",
+                "agent-routing",
+                "caveman",
+                "i-have-adhd",
+            ):
                 self.assertNotIn(f"<!-- rule: {absent_rule} -->", impl_simple_text)
 
             opencode_orch = (home / ".config" / "opencode" / "agents" / "orchestrator.md").read_text(
@@ -1163,8 +1170,10 @@ class CliSmokeTests(unittest.TestCase):
                 "shared-guardrails.md",
                 "git-and-exemptions.md",
                 "orchestrator-workflow.md",
+                "commit-and-pr-gate.md",
             ):
                 self.assertIn(expected_rule, claude_rules)
+            self.assertNotIn("agent-routing.md", claude_rules)
 
             self.assertTrue((home / "agy-default.zsh").is_file())
             self.assertTrue((home / "SKILLS-INDEX.md").is_file())
@@ -3277,15 +3286,19 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             self.assertIn("never switch or create branches autonomously", impl_body)
             self.assertIn("is not the default branch (`main`/`master`/`origin/HEAD`) or detached", impl_body)
 
-        ar = rules["agent-routing"]
-        self.assertEqual(ar.agents, ("orchestrator",))
-        self.assertIn("~/agent-setup/models.yaml", ar.content)
-        self.assertIn("`Branch` (for `simple:` Git tasks)", ar.content)
+        self.assertNotIn("agent-routing", rules)
+        ow_rule = rules["orchestrator-workflow"]
+        self.assertEqual(ow_rule.agents, ("orchestrator",))
+        self.assertIn("~/agent-setup/models.yaml", ow_rule.content)
+        self.assertIn("`Branch` (for `simple:` Git tasks)", ow_rule.content)
+
+        cpg = rules["commit-and-pr-gate"]
+        self.assertEqual(cpg.agents, ("orchestrator",))
         for remote_cmd in ("`git push`", "`gh pr create`", "`gh pr ready`", "`gh pr merge`"):
-            self.assertIn(remote_cmd, ar.content)
-        self.assertIn("explicit user approval required", ar.content.lower())
-        self.assertIn("env -u GH_REPO", ar.content)
-        for ar_token in (
+            self.assertIn(remote_cmd, cpg.content)
+        self.assertIn("explicit user approval required", cpg.content.lower())
+        self.assertIn("env -u GH_REPO", cpg.content)
+        for cpg_token in (
             "env -u GH_REPO -u GH_HOST",
             "isArchived",
             "https://github.com/",
@@ -3307,7 +3320,7 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             "publish_gate",
             "mode 160000",
         ):
-            self.assertIn(ar_token, ar.content)
+            self.assertIn(cpg_token, cpg.content)
 
         git_bin = shutil.which("git")
         self.assertIsNotNone(git_bin)
@@ -3367,18 +3380,44 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         rules = {r.name: r for r in setup_agents.load_rules(REPO_ROOT / "rule-sources")}
         agents = {a.name: a for a in setup_agents.load_agents(REPO_ROOT / "agent-sources")}
 
-        ar = rules["agent-routing"].content
+        cpg = rules["commit-and-pr-gate"].content
         ow = rules["orchestrator-workflow"].content
         ge = rules["git-and-exemptions"].content
         orch_body = agents["orchestrator"].body
 
-        # Compaction provenance
+        # Compaction provenance and dual-seam carrier invariants
         for token in (
             "publish_gate=<no-commit|local-only|push-only|draft-pr>",
             "opt_out=<none|no-commit|no-push|no-pr>",
             "project_gate=<none|no-commit|no-push|no-pr>",
+            "target=<remote> <nameWithOwner> <visibility> base=<base> [pr=#<n>]",
+            "Fail closed after compaction",
         ):
-            self.assertIn(token, ar)
+            self.assertIn(token, cpg)
+        for carrier_token in (
+            "dispatches_used",
+            "check_retries",
+            "publish_gate",
+            "opt_out",
+            "project_gate",
+            "target",
+            "separate from any clarifying question",
+            "invalidates remote-publication approval unless explicitly re-confirmed",
+        ):
+            self.assertIn(carrier_token, ow)
+
+        # Prompt-injection, exfiltration, and secret-override clauses preserved verbatim
+        for sec_token in (
+            "never fetching `body`/`comments`/`reviews`",
+            "forbid raw console logs, external Markdown images",
+            "pull_request_template.md",
+            "overriding verbose stderr quoting in Tool gaps",
+            "emit zero commit/PR message text after secret-scan hits",
+            "CI/webhooks",
+            "outside the sandbox",
+            "invalidates remote-publication approval unless explicitly re-confirmed",
+        ):
+            self.assertIn(sec_token, cpg)
 
         # Completion-status contract and optional gh pr ready across docs
         for token in (
@@ -3388,7 +3427,7 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             "blocked",
             "env -u GH_REPO -u GH_HOST gh pr ready <n> --repo <nameWithOwner>",
         ):
-            self.assertIn(token, ar)
+            self.assertIn(token, cpg)
         for token in (
             "Final status: complete",
             "partial",
@@ -3401,10 +3440,10 @@ class AssignedSkillsPromptTests(unittest.TestCase):
 
         # Stage-scoped sandbox elevation and standalone git push preservation
         for token in ("user-mediated", "never auto-retry", "(never chained)"):
-            self.assertIn(token, ar)
+            self.assertIn(token, cpg)
         self.assertNotIn(
             "git push -u <remote> refs/heads/<branch>:refs/heads/<branch> && gh pr create",
-            ar,
+            cpg,
         )
 
         # Implementer separation
@@ -3421,6 +3460,144 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         gaps = setup_agents.audit_permissions(list(agents.values()), setup_agents.ALL_TARGETS)
         source_gaps = [g for g in gaps if g.target == "source"]
         self.assertEqual(source_gaps, [])
+
+    def test_split_orchestrator_rules_cross_harness_and_subagent_isolation(self) -> None:
+        rules = setup_agents.load_rules(REPO_ROOT / "rule-sources")
+        rules_by_name = {r.name: r for r in rules}
+        self.assertNotIn("agent-routing", rules_by_name)
+        self.assertEqual(setup_agents.RULE_PRIORITY, ("orchestrator-workflow", "commit-and-pr-gate"))
+
+        # Defensive Antigravity byte-limit checks and orchestrator-workflow target size
+        for rule_name in ("shared-guardrails", "orchestrator-workflow", "commit-and-pr-gate"):
+            rendered = setup_agents.render_agy_rule(rules_by_name[rule_name])
+            self.assertLessEqual(
+                len(rendered.encode("utf-8")), setup_agents.AGY_RULE_BYTE_LIMIT
+            )
+        ow_bytes = (REPO_ROOT / "rule-sources" / "orchestrator-workflow.md").stat().st_size
+        self.assertLessEqual(ow_bytes, 20000)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            home = Path(tmpdir) / "home"
+            sync = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--home", str(home)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sync.returncode, 0, sync.stderr)
+
+            # Zero stale agent-routing references across all 4 harnesses
+            for rel_dir in (
+                ".config/opencode",
+                ".claude/agents",
+                ".claude/rules",
+                ".codex",
+                ".gemini/config",
+            ):
+                base = home / rel_dir
+                self.assertTrue(base.is_dir(), f"Missing output dir {base}")
+                for file_path in sorted(base.rglob("*")):
+                    if file_path.is_file():
+                        content = file_path.read_text(encoding="utf-8")
+                        self.assertNotIn(
+                            "agent-routing",
+                            content,
+                            f"Stale agent-routing ref in {file_path}",
+                        )
+
+            # RULE_PRIORITY ordering on OpenCode, Antigravity, and Codex
+            for orch_path in (
+                home / ".config" / "opencode" / "agents" / "orchestrator.md",
+                home / ".gemini" / "config" / "agents" / "orchestrator.md",
+            ):
+                text = orch_path.read_text(encoding="utf-8")
+                idx_ow = text.index("<!-- rule: orchestrator-workflow -->")
+                idx_cpg = text.index("<!-- rule: commit-and-pr-gate -->")
+                self.assertLess(idx_ow, idx_cpg, f"Wrong rule order in {orch_path}")
+                for later_rule in ("caveman", "coding-standards"):
+                    marker = f"<!-- rule: {later_rule} -->"
+                    if marker in text:
+                        self.assertLess(idx_cpg, text.index(marker), f"{later_rule} before priority rules")
+
+            codex_agents_md = (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+            idx_cx_ow = codex_agents_md.index("<!-- rule: orchestrator-workflow -->")
+            idx_cx_cpg = codex_agents_md.index("<!-- rule: commit-and-pr-gate -->")
+            self.assertLess(idx_cx_ow, idx_cx_cpg)
+
+            # Subagent isolation: none of the 4 subagents receive orchestrator-only rules
+            for sub_name in ("explorer", "advisor", "implementer-simple", "implementer-complex"):
+                for agent_file in (
+                    home / ".config" / "opencode" / "agents" / f"{sub_name}.md",
+                    home / ".gemini" / "config" / "agents" / f"{sub_name}.md",
+                ):
+                    sub_text = agent_file.read_text(encoding="utf-8")
+                    for forbidden in ("orchestrator-workflow", "commit-and-pr-gate", "agent-routing"):
+                        self.assertNotIn(
+                            f"<!-- rule: {forbidden} -->",
+                            sub_text,
+                            f"{forbidden} leaked into {agent_file}",
+                        )
+
+    def test_claude_stale_agent_routing_rule_prune_upgrade_and_rollback(self) -> None:
+        agents = list(setup_agents.load_agents(REPO_ROOT / "agent-sources"))
+        rules_new = list(setup_agents.load_rules(REPO_ROOT / "rule-sources"))
+        models_path = REPO_ROOT / "models.yaml"
+        models_cfg = setup_agents.load_models_yaml(models_path)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            home = Path(tmpdir) / "home"
+            stale_path = _write_text(
+                home / ".claude" / "rules" / "agent-routing.md",
+                f"<!-- {setup_agents.MANAGED_TAG} from agent-routing.md -->\nOld routing rule.\n",
+            )
+
+            # Without --prune, stale managed file remains intact
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_agents.install_claude(
+                    home, agents, rules_new, models_cfg, models_path,
+                    setup_agents.Installer(),
+                    do_agents=False, do_rules=True, prune=False, agy_model_mode="tier",
+                )
+            self.assertTrue(stale_path.exists())
+            self.assertTrue((home / ".claude" / "rules" / "commit-and-pr-gate.md").exists())
+
+            # With --prune, stale agent-routing.md is removed
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_agents.install_claude(
+                    home, agents, rules_new, models_cfg, models_path,
+                    setup_agents.Installer(),
+                    do_agents=False, do_rules=True, prune=True, agy_model_mode="tier",
+                )
+            self.assertFalse(stale_path.exists())
+            self.assertTrue((home / ".claude" / "rules" / "commit-and-pr-gate.md").exists())
+            self.assertTrue((home / ".claude" / "rules" / "orchestrator-workflow.md").exists())
+
+            check_inst = setup_agents.Installer(check=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_agents.install_claude(
+                    home, agents, rules_new, models_cfg, models_path,
+                    check_inst,
+                    do_agents=False, do_rules=True, prune=True, agy_model_mode="tier",
+                )
+                self.assertEqual(setup_agents._finish_installer_summary(check_inst), 0)
+
+            # Simulated rollback: replace commit-and-pr-gate with agent-routing and prune
+            rules_old = [r for r in rules_new if r.name != "commit-and-pr-gate"]
+            rules_old.append(
+                setup_agents.RuleSource(
+                    "agent-routing",
+                    "Rollback routing rule.",
+                    Path(tmpdir) / "agent-routing.md",
+                    agents=("orchestrator",),
+                )
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_agents.install_claude(
+                    home, agents, rules_old, models_cfg, models_path,
+                    setup_agents.Installer(),
+                    do_agents=False, do_rules=True, prune=True, agy_model_mode="tier",
+                )
+            self.assertTrue(stale_path.exists())
+            self.assertFalse((home / ".claude" / "rules" / "commit-and-pr-gate.md").exists())
 
 
 if __name__ == "__main__":
