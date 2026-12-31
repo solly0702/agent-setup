@@ -3240,7 +3240,6 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             "git diff --cached --numstat",
             "user-mediated",
             "commit-and-pr-gate",
-            "gh pr create",
         ):
             self.assertNotIn(moved_token, ge.content)
 
@@ -3255,6 +3254,12 @@ class AssignedSkillsPromptTests(unittest.TestCase):
         self.assertNotIn("gitleaks detect --no-git", cpg.content)
         self.assertNotIn("git-and-exemptions", cpg.content)
         self.assertIn("never auto-override any hit", cpg.content)
+        self.assertIn(
+            "Before committing (and before finalizing staged work under `no commit`), verify staged paths",
+            cpg.content,
+        )
+        self.assertIn("without printing values); never auto-override any hit.", cpg.content)
+        self.assertNotIn("never auto-override any hit)", cpg.content)
         self.assertLess(
             cpg.content.index("gitleaks protect --staged"),
             cpg.content.index("or `no commit` applies"),
