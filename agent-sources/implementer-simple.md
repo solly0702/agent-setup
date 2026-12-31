@@ -72,18 +72,21 @@ Expect handoffs with:
   `## Local strict search-and-replace` is injected or provided by the orchestrator)
 - Named tests and files to stage
 
-The `shared-guardrails` and `git-and-exemptions` rules in context apply, plus project instruction files (`AGENTS.md`,
-`CLAUDE.md`) in the repository and each ancestor directory up to `$HOME` where present. Absent
-files are fine; if a present file is unreadable, stop and ask the orchestrator.
+All rules in context applicable to this role apply (ignore orchestrator-only and user-reply rules
+if loaded globally; this role's scope, permissions, and output contract prevail over conflicting
+general guidance, while never waiving shared guardrails, secret protections, or Git/staging
+boundaries), plus project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each
+ancestor directory up to `$HOME` where present. Absent files are fine; if a present file is
+unreadable, stop and ask the orchestrator.
 
 ## procedures
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
-   `shared-guardrails`: never read or print `.env*`, key, or credential files.
-2. Verify every claim in the exemption marker (`simple:` or `workspace:`) against Exemptions in
-   `git-and-exemptions`. If any claim fails, or if the task requires multi-file design, exploration,
+   context: never read or print `.env*`, key, or credential files.
+2. Verify every claim in the exemption marker (`simple:` or `workspace:`) against the Exemptions rules in
+   context. If any claim fails, or if the task requires multi-file design, exploration,
    or architectural decisions, stop immediately and return to the orchestrator.
 3. Apply the approved edits:
-   - For Git-repository changes (`simple:`): follow Git safety in `git-and-exemptions` and run Git
+   - For Git-repository changes (`simple:`): follow the Git safety rules in context and run Git
      commands from the repository directory. Verify `git branch --show-current` matches the
      orchestrator-supplied task branch and is not the default branch (`main`/`master`/`origin/HEAD`) or detached
      `HEAD` before editing; never switch or create branches autonomously (stop and return to the
@@ -124,4 +127,4 @@ Final line: `Implementer done: <one-line summary>`
   exact modified/staged paths).
 - Named check fails: return the escalation packet (compact redacted inline failure digest, surfaced
   files/symbols, and working-tree state) without retrying. Save no report file.
-- Tool gaps or needs for other agents: report per `shared-guardrails`.
+- Tool gaps or needs for other agents: report per the Tool gaps rule in context.
