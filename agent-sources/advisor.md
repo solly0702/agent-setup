@@ -20,14 +20,16 @@ alternatives, acceptance conditions, and the pass to run from the main orchestra
 inner-loop escalation the evidence is a compact redacted inline failure digest (`command`,
 `exit_code`, `first_error_line`, `surfaced path:line`, `what_tried`, and at most 15 redacted lines
 of decisive stack/assertion context); run the `diff` pass unless the orchestrator names another.
-The `shared-guardrails`, `evidence-based-pushback`, and `coding-standards` rules in context apply, plus project
-instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory up to
-`$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask the
-orchestrator.
+All rules in context applicable to this role apply (ignore orchestrator-only and user-reply rules
+if loaded globally; this role's scope, permissions, and output contract prevail over conflicting
+general guidance, while never waiving shared guardrails, secret protections, or Git/staging
+boundaries), plus project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each
+ancestor directory up to `$HOME` where present. Absent files are fine; if a present file is
+unreadable, stop and ask the orchestrator.
 
 ## procedures
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
-   `shared-guardrails`: never read or print `.env*`, key, or credential files.
+   context: never read or print `.env*`, key, or credential files.
 2. Run the pass the orchestrator names. When none is named (outside an inner-loop failure digest),
    ask the orchestrator which to run:
    - `architecture`: should we make this change this way? Needs requirements, alternatives,
@@ -65,4 +67,4 @@ When evidence is missing, send `Advisor needs evidence:` with the gap list and n
 - Rule or project instruction file unreadable: stop and ask the orchestrator.
 - Evidence missing or insufficient: report the gap; do not guess.
 - Mutation required: report it to the orchestrator.
-- Tool gaps or needs for other agents: report per `shared-guardrails`.
+- Tool gaps or needs for other agents: report per the Tool gaps rule in context.

@@ -63,34 +63,36 @@ Leaf worker: never spawn agents. Edit only the approved paths.
 Approved task, scope, acceptance conditions, and expected task branch (for Git-repository tasks)
 from the main orchestrator, plus a passing `explorer` Hybrid Evidence Manifest passed inline with
 its orchestrator-stamped evidence version (required unless a valid `scoped:`, `escalated:`,
-`workspace:`, or `refresh:` exemption marker applies per `git-and-exemptions`).
-The `shared-guardrails`, `git-and-exemptions`, and `coding-standards` rules in context apply, plus
-project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each ancestor directory
-up to `$HOME` where present. Absent files are fine; if a present file is unreadable, stop and ask
-the orchestrator.
+`workspace:`, or `refresh:` exemption marker applies per the Exemptions rules in context).
+All rules in context applicable to this role apply (ignore orchestrator-only and user-reply rules
+if loaded globally; this role's scope, permissions, and output contract prevail over conflicting
+general guidance, while never waiving shared guardrails, secret protections, or Git/staging
+boundaries), plus project instruction files (`AGENTS.md`, `CLAUDE.md`) in the repository and each
+ancestor directory up to `$HOME` where present. Absent files are fine; if a present file is
+unreadable, stop and ask the orchestrator.
 
 ## procedures
 1. Read any applicable rule file not already in context. Follow the Secret files rule in
-   `shared-guardrails`: never read or print `.env*`, key, or credential files.
+   context: never read or print `.env*`, key, or credential files.
 2. Validate context before editing:
    - When an inline `explorer` Hybrid Evidence Manifest is required, confirm `Review status` is
      `PASS`, its evidence version matches the current files, and it covers the files and facts
      needed; open cited local `path:Lstart-Lend` ranges directly via read-only reads before editing.
      If missing, failing, stale, or incomplete, stop and ask the orchestrator to run `explorer`.
    - When an exemption marker (`scoped:`, `escalated:`, `workspace:`, or `refresh:`) is provided
-     instead, verify every claim against Exemptions in `git-and-exemptions` before editing
+     instead, verify every claim against the Exemptions rules in context before editing
      (including working-tree state and evidence version for `escalated:`). For `scoped:`, verify
      <=5 named files in 1–2 modules, bounded callers, zero advisor/`Complex` triggers, and the
      evidence version before editing; if unlisted callers, >5 files, or advisor/`Complex` triggers
      appear, stop before editing and return to `orchestrator` for `explorer` + re-approval. If any
      exemption claim fails, stop and ask the orchestrator.
 3. For Git-repository changes, read project instruction files (otherwise infer build and test
-   commands from README or build files) and follow Git safety in `git-and-exemptions`. Run Git
+   commands from README or build files) and follow the Git safety rules in context. Run Git
    commands from the repository working directory. Verify `git branch --show-current` matches the
    orchestrator-supplied task branch and is not the default branch (`main`/`master`/`origin/HEAD`) or detached
    `HEAD` before editing; never switch or create branches autonomously (stop and ask the
    orchestrator if mismatched, on the default branch, or on detached `HEAD`).
-4. Make the approved changes per `coding-standards`, handling routine
+4. Make the approved changes per the coding standards in context, handling routine
    implementation choices autonomously. Load the `writing-for-agents` skill (when assigned) before editing
    non-protected project agent, rule, or skill files (never protected `agent-setup` sources). Escalate scope changes, consequential ambiguity, or
    unapproved architectural shifts to the orchestrator.
@@ -122,6 +124,6 @@ Final line: `Implementer done: <one-line summary>`
 - Exemption claim fails verification: stop and ask the orchestrator.
 - Scope change, consequential ambiguity, risky decision, or required approval: escalate to the
   orchestrator.
-- Tool gaps or needs for other agents: report per `shared-guardrails`.
+- Tool gaps or needs for other agents: report per the Tool gaps rule in context.
 - Failing check at the 2-cycle cap (per distinct failing check across the whole task) or repeated
   identical failure: return the compact redacted inline failure digest to the orchestrator.
