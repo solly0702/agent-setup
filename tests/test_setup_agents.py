@@ -3685,6 +3685,27 @@ class AssignedSkillsPromptTests(unittest.TestCase):
             self.assertTrue(stale_path.exists())
             self.assertFalse((home / ".claude" / "rules" / "commit-and-pr-gate.md").exists())
 
+    def test_agent_sources_do_not_reference_rule_source_names(self) -> None:
+        rules = setup_agents.load_rules(REPO_ROOT / "rule-sources")
+        agents = setup_agents.load_agents(REPO_ROOT / "agent-sources")
+        self.assertTrue(rules, "Expected at least one rule source")
+        self.assertTrue(agents, "Expected at least one agent source")
+
+        rule_stem_re = re.compile(
+            r"(?<![A-Za-z0-9_-])(?:"
+            + "|".join(re.escape(r.name) for r in rules)
+            + r")(?:\.md)?(?![A-Za-z0-9_-])",
+            re.IGNORECASE,
+        )
+        for agent in agents:
+            for field_name, text in (("description", agent.description), ("body", agent.body)):
+                matches = rule_stem_re.findall(text)
+                self.assertEqual(
+                    matches,
+                    [],
+                    f"agent-sources/{agent.name}.md {field_name} references rule source name(s): {matches}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
