@@ -42,7 +42,7 @@ Combine `--home /tmp/test-home` with `--dry-run` or `--check` when testing chang
 
 ### Compiler & Multi-Harness Pipeline
 
-Inputs live in [`agent-sources/`](agent-sources/), [`rule-sources/`](rule-sources/), [`skills/`](skills/), [`models.yaml`](models.yaml), and [`skills.yaml`](skills.yaml). [`setup-agents.py`](setup-agents.py) validates inputs upfront (including Antigravity's 24,000-byte rule limit), scopes rules per harness (`agent-routing` and `orchestrator-workflow` first, then alphabetical; primary-agent scoping for OpenCode and Antigravity), and swaps files atomically via sibling temp files and `os.replace`.
+Inputs live in [`agent-sources/`](agent-sources/), [`rule-sources/`](rule-sources/), [`skills/`](skills/), [`models.yaml`](models.yaml), and [`skills.yaml`](skills.yaml). [`setup-agents.py`](setup-agents.py) validates inputs upfront (including Antigravity's 24,000-byte rule limit), scopes rules per harness (`orchestrator-workflow` and `commit-and-pr-gate` first, then alphabetical; primary-agent scoping for OpenCode and Antigravity), and swaps files atomically via sibling temp files and `os.replace`.
 
 ```mermaid
 flowchart LR

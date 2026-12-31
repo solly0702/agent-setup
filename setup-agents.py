@@ -113,8 +113,8 @@ SKILL_TARGET_MAP = {
     "agy": ("shared",),
 }
 
-# Rules ordering: agent-routing and orchestrator-workflow first, then alphabetical
-RULE_PRIORITY = ("agent-routing", "orchestrator-workflow")
+# Rules ordering: orchestrator-workflow and commit-and-pr-gate first, then alphabetical
+RULE_PRIORITY = ("orchestrator-workflow", "commit-and-pr-gate")
 
 AGY_FAMILY_MAP = {
     "gemini-4-neon": "Gemini Neon",
@@ -2324,8 +2324,8 @@ def _format_local_strict_edit_section(for_primary: bool) -> str:
         return (
             "## Local strict search-and-replace\n"
             "On this harness, `implementer-simple` is backed by a local (`local/*`) model. "
-            "This overrides the default Anchored Edit Spec mode in `agent-routing`, "
-            "`orchestrator-workflow`, and `git-and-exemptions`:\n"
+            "This overrides the default Anchored Edit Spec mode in `orchestrator-workflow` and "
+            "`git-and-exemptions`:\n"
             "- `simple:` and `workspace:` handoffs to `implementer-simple` MUST use exact, "
             "uniquely matching `Replace` / `With` blocks instead of Anchored Edit Specs."
         )
@@ -2697,7 +2697,7 @@ def render_agy_agent(
             "## Antigravity subagent models\n"
             "Antigravity agent frontmatter only accepts coarse tiers (`pro`/`flash`), so this table\n"
             "is the rendered `models.yaml` assignment for `invoke_subagent`. Still route by agent\n"
-            "name per `agent-routing`, and pass the agent's rendered `Model` value on every\n"
+            "name per `orchestrator-workflow`, and pass the agent's rendered `Model` value on every\n"
             "`invoke_subagent` call unless the user explicitly overrides it:\n"
             f"{model_lines}"
         )
@@ -2714,7 +2714,7 @@ def render_agy_agent(
                 "## Antigravity local discovery\n"
                 "Antigravity CLI has no built-in `glob`, `grep`, or directory-listing tools, and\n"
                 f"shell-denied subagents ({name_list}) only have `read_file` for local files. On\n"
-                "Antigravity, this overrides `agent-routing`'s default discovery split for file/path\n"
+                "Antigravity, this overrides `orchestrator-workflow`'s default discovery split for file/path\n"
                 "enumeration only:\n"
                 "- Enumerate candidate paths yourself with bounded, read-only `run_command` calls\n"
                 "  scoped to target directories (excluding `.git`, `node_modules`, and build dirs;\n"

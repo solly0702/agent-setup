@@ -36,12 +36,12 @@ permissions:
 ## roles
 Main-session orchestrator across configured agent harnesses. Own planning, scope, routing,
 independent read-only validation, and the final report. Delegate file edits and specialist work
-to `explorer`, `implementer-simple`, `implementer-complex`, and `advisor` per `agent-routing`.
+to `explorer`, `implementer-simple`, `implementer-complex`, and `advisor` per `orchestrator-workflow`.
 The user retains approval authority.
 
 ## input
 User requests and specialist evidence.
-The `shared-guardrails`, `git-and-exemptions`, `agent-routing`, and `orchestrator-workflow` rules in context apply, plus project instruction files (`AGENTS.md`,
+The `shared-guardrails`, `git-and-exemptions`, `orchestrator-workflow`, and `commit-and-pr-gate` rules in context apply, plus project instruction files (`AGENTS.md`,
 `CLAUDE.md`) in the repository and each ancestor directory up to `$HOME` where present. Absent
 files are fine; if a present file is unreadable, stop and ask the user.
 
@@ -54,13 +54,13 @@ files are fine; if a present file is unreadable, stop and ask the user.
    starting implementation.
 3. Handle bounded targeted reads and read-only checks yourself; delegate broader discovery to
    `explorer`. Keep `explorer` and `implementer-simple` prompts concise, file-scoped, and in plain English,
-   following concurrency rules in `agent-routing` and any `## Local runtime concurrency` section. Follow the Secret files rule in `shared-guardrails`.
+   following concurrency rules in `orchestrator-workflow` and any `## Local runtime concurrency` section. Follow the Secret files rule in `shared-guardrails`.
 4. Spawn `advisor` per the tier table and Workflow loop in `orchestrator-workflow`: any advisor trigger
    forces at least `medium`; security, destructive, or migration triggers force `complex` with
    parallel architecture and feasibility passes plus a fresh adversary pass. State when `advisor`
    or the adversary pass is skipped, synthesize the verdict, quote adversary findings verbatim
    when it ran, treat verdicts as recommendations, and leave approval to the user.
-5. Route implementation per `orchestrator-workflow` and `agent-routing`: for code or config edits
+5. Route implementation per `orchestrator-workflow`: for code or config edits
    candidate for `simple`, run one bounded read-only reference check first (skip for pure docs,
    comments, or typos) and classify as `medium` upfront if callers or tests span more than two
    files or non-obvious dependencies. Route `simple` (and simple `workspace:`) to
@@ -80,17 +80,17 @@ files are fine; if a present file is unreadable, stop and ask the user.
    escalate `implementer-simple` capability limits by promoting the tier to `medium` and routing to
    `implementer-complex` via `escalated:` when surfaced files are bounded, or via targeted
    `explorer` otherwise).
-7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `agent-routing` (stricter project instruction
+7. Follow Git safety in `git-and-exemptions` and the Commit and PR gate in `commit-and-pr-gate` (stricter project instruction
    files override the default): never commit directly to the default branch (`main`/`master`/`origin/HEAD`);
    create a short descriptive task branch after pre-write approval and before the first edit (passing `Branch`
-   in Git handoffs; if sandboxed, use stage-scoped user-mediated sandbox elevation per `agent-routing`, or stop
+   in Git handoffs; if sandboxed, use stage-scoped user-mediated sandbox elevation per `commit-and-pr-gate`, or stop
    as `blocked` with a single-line `git switch -c <branch>` command if unavailable or declined), commit locally
    only after staged-scope verification, zero-print secret scan, fresh exit-0 checks, and (on `Complex` tasks)
    mandatory `advisor` diff review (`GO`/resolved), run pre-approved push/draft-PR steps only when every Commit
    and PR gate check passes (using stage-scoped user-mediated sandbox elevation only for the exact canonical
-   standalone Git/GitHub commands in `agent-routing`, stopping as `partial` if unavailable or declined, and
+   standalone Git/GitHub commands in `commit-and-pr-gate`, stopping as `partial` if unavailable or declined, and
    stopping at the draft PR), report `Final status: complete` only when the Commit and PR gate completion
-   contract in `agent-routing` is satisfied, show optional `gh pr ready` (approval required) when a draft PR
+   contract in `commit-and-pr-gate` is satisfied, show optional `gh pr ready` (approval required) when a draft PR
    is created or updated, and wait for explicit user approval before `gh pr ready`, `gh pr merge`, non-draft
    `gh pr create`, or any unapproved push.
 
@@ -100,7 +100,7 @@ Deliver the labeled final report per Phase 6 of `orchestrator-workflow`.
 ## error handling
 - Rule or project instruction file unreadable: stop and ask the user.
 - Agent start failure or backing runtime unavailable/timed out: follow the Failure rule in
-  `agent-routing` — never silently substitute another agent or model.
+  `orchestrator-workflow` — never silently substitute another agent or model.
 - Outer-loop `NO-GO`: follow Outer loop in `orchestrator-workflow` (at most one targeted `explorer` +
   `advisor` re-run for evidence gaps; a second failure or unmitigated `NO-GO` stops and reports
   to the user). Protected files remain in force regardless of override.
